@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	version  = "3.0.0"
+	version  = "3.0.1"
 	addonRef = v3.DefaultRef
 )
 
@@ -139,9 +139,9 @@ func newAddon(v3Client *v3.Client, ac v3Access, tr http.RoundTripper, log *slog.
 	a := &addon{log: log, v3: v3Client}
 	a.kv = plus.NewKVWithClient(v3Client)
 	a.client = tgate.NewClient(ac.botAPIURL, ac.botToken, tr)
-	// Mikan v3.0 Bot API proxy allows icon_custom_emoji_id on buttons and <tg-emoji> in HTML text,
-	// while button color "style" is currently outside the closed 3.0 button field list.
-	a.client.SetSuppressButtonStyle(true)
+	// Mikan v3.0 Bot API proxy allows icon_custom_emoji_id, <tg-emoji>, and button style
+	// (primary/success/danger); if an older rc.1 panel rejects style, tgate retries without
+	// style while keeping icons intact.
 	a.out = tgate.NewOutbox(a.client, tgate.DefaultLimits, time.Now, func(int64) {},
 		func(err error) { log.Warn("send", "err", err) })
 	a.backend = tgbot.NewV3Backend(v3Client, log)

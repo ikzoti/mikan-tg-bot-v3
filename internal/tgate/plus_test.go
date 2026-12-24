@@ -110,3 +110,58 @@ func TestMediaErrorIsNotRefusedLook(t *testing.T) {
 		t.Fatal("DOCUMENT_INVALID should be classified as Refused look")
 	}
 }
+
+func TestButtonStylePreservedAndFallsBackWithoutLosingIcons(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	denyStyle := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		deny := denyStyle
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if deny && strings.Contains(string(b), `"style"`) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          false,
+				"error_code":  403,
+				"description": "bot_method_denied: reply_markup.inline_keyboard[0][0].style: вне закрытого списка полей кнопки 3.0",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": 9, "chat": map[string]any{"id": 1, "type": "private"}}})
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "0:t", nil)
+	kb := &Keyboard{InlineKeyboard: [][]Button{{{Text: "Оплатить", CallbackData: "p", Icon: "5368324170671202286", Style: "success"}}}}
+
+	// 1. Modern Mikan v3.0 proxy accepts both style and icon_custom_emoji_id in one shot.
+	m, err := c.Send(context.Background(), 1, "ок", kb, false)
+	if err != nil || m.MessageID != 9 {
+		t.Fatalf("send with style: err=%v msg=%+v", err, m)
+	}
+	if len(bodies) != 1 || !strings.Contains(bodies[0], `"style":"success"`) || !strings.Contains(bodies[0], `"icon_custom_emoji_id":"5368324170671202286"`) {
+		t.Fatalf("expected style and icon preserved, got %q", bodies)
+	}
+
+	// 2. Older rc.1 proxy denies style: retry strips ONLY style while keeping icon_custom_emoji_id.
+	mu.Lock()
+	bodies = nil
+	denyStyle = true
+	mu.Unlock()
+	m, err = c.Send(context.Background(), 1, "ок", kb, false)
+	if err != nil || m.MessageID != 9 {
+		t.Fatalf("fallback without style failed: err=%v msg=%+v", err, m)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 attempts (with style -> without style), got %d: %q", len(bodies), bodies)
+	}
+	if strings.Contains(bodies[1], `"style"`) {
+		t.Fatalf("second attempt still contained style: %q", bodies[1])
+	}
+	if !strings.Contains(bodies[1], `"icon_custom_emoji_id":"5368324170671202286"`) {
+		t.Fatalf("second attempt lost icon_custom_emoji_id: %q", bodies[1])
+	}
+}

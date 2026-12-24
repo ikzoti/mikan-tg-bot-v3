@@ -109,14 +109,29 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 			if !Refused(err) {
 				return err
 			}
+			// If a panel/Telegram rejects only button "style" (e.g. unpatched rc.1),
+			// retry without style first so icon_custom_emoji_id and <tg-emoji> survive.
+			if noStyle, ok2 := stripButtonStyle(dressed); ok2 {
+				err2 := send(noStyle)
+				if !Refused(err2) {
+					return err2
+				}
+			}
 			if c.refused != nil {
 				c.refused(method, err)
 			}
 		}
 	}
 	err = send(body)
-	// plus: the admin's own icons ride in the body itself; refused, they go too.
+	// plus: the admin's own icons/styles ride in the body itself; try dropping only
+	// button style first, then strip all look so a bad icon/style never costs a message.
 	if Refused(err) {
+		if noStyle, ok := stripButtonStyle(body); ok {
+			err2 := send(noStyle)
+			if !Refused(err2) {
+				return err2
+			}
+		}
 		if plain, ok := stripLook(body); ok {
 			if c.refused != nil {
 				c.refused(method, err)

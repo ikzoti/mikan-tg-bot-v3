@@ -1,7 +1,7 @@
 {
   "manifest": 3,
   "ref": "ikzoti/mikan-tg-bot-v3",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "name": {
     "ru": "Telegram-бот подписчиков (v3)",
     "en": "Telegram Subscribers Bot (v3)"
