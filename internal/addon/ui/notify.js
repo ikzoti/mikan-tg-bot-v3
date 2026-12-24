@@ -23,6 +23,7 @@ window.NotifyTab = (() => {
     "user.created": { name: "Подписка создана", hint: "Новая подписка в панели", vars: ["brand", "first_name", "user_id", "link"] },
     "user.granted": { name: "Начислен бонус", hint: "Ручное продление или бонус от админа", vars: ["brand", "first_name", "user_id"] },
     "user.switched": { name: "Смена тарифа", hint: "Подписка переведена на новый тариф", vars: ["brand", "first_name", "user_id"] },
+    "user.reissued": { name: "Ссылка перевыпущена", hint: "Подписчик или админ перевыпустил ссылку подписки", vars: ["brand", "first_name", "user_id"] },
     "user.started": { name: "Подписка активирована", hint: "Первый старт подписки", vars: ["brand", "first_name", "user_id"] },
     "user.expiring": { name: "Подписка скоро закончится", hint: "Дополнительная реакция на событие срока", vars: ["brand", "first_name", "user_id", "data_days"] },
     "user.expired": { name: "Подписка истекла", hint: "Дополнительная реакция на окончание", vars: ["brand", "first_name", "user_id"] },
@@ -260,16 +261,24 @@ window.NotifyTab = (() => {
   }
 
   function renderHooks() {
-    $("hooks-warn").hidden = !!(view && view.hook_ready);
+    const v3Info = (view && view.v3) || {};
+    $("hooks-warn").hidden = !!v3Info.events_ready;
     const box = $("hooks-list");
     box.replaceChildren();
     draft.hooks = draft.hooks || {};
+    const grantedChats = v3Info.granted_chats || [];
 
     for (const typ of view.hook_types || []) {
       const meta = HOOK_META[typ] || { name: typ, hint: "", vars: ["brand", "first_name", "event", "user_id"] };
-      const cur = draft.hooks[typ] || { on: false, chat: 0, message: { text: "", rows: [] } };
+      const cur = draft.hooks[typ] || { on: false, target: "", chat: 0, thread_id: 0, message: { text: "", rows: [] } };
       const isOpen = openHooks.has(typ);
       const st = statsText("h." + typ);
+
+      const destBadge = cur.target === "alert"
+        ? el("span", { class: "badge accent", text: "алерт админу" })
+        : cur.chat
+          ? el("span", { class: "badge accent", text: "чат " + cur.chat + (cur.thread_id ? " #" + cur.thread_id : "") })
+          : null;
 
       const head = el("div", { class: "row between wrap", style: "cursor:pointer", onclick: () => {
         if (openHooks.has(typ)) {
@@ -292,7 +301,7 @@ window.NotifyTab = (() => {
             el("code", { text: typ }),
             el("b", { text: meta.name }),
             el("span", { class: "badge " + (cur.on ? "good" : ""), text: cur.on ? "Вкл" : "Выкл" }),
-            cur.chat ? el("span", { class: "badge accent", text: "чат " + cur.chat }) : null),
+            destBadge),
           el("div", { class: "muted small", text: meta.hint + (st ? " · " + st : "") })),
         el("button", { type: "button", class: "btn tiny", text: isOpen ? "Свернуть" : "Настроить" }));
 
@@ -300,7 +309,7 @@ window.NotifyTab = (() => {
       if (isOpen) {
         const pruneOrKeepHook = () => {
           const hasMsg = Boolean((cur.message?.text || "").trim() || (cur.message?.rows && cur.message.rows.length) || attachment(cur.message || {}));
-          if (!cur.on && !cur.chat && !hasMsg) {
+          if (!cur.on && !cur.chat && !cur.target && !hasMsg) {
             delete draft.hooks[typ];
           } else {
             draft.hooks[typ] = cur;
@@ -310,19 +319,73 @@ window.NotifyTab = (() => {
         onCb.checked = !!cur.on;
         onCb.onchange = () => { cur.on = onCb.checked; pruneOrKeepHook(); onChange(); renderHooks(); };
 
+        const targetSel = el("select");
+        if (!typ.startsWith("node.")) {
+          targetSel.append(el("option", { value: "subscriber", text: "Подписчику из события" }));
+        }
+        targetSel.append(el("option", { value: "alert", text: "Алерт админу в Mikan (alerts:send)" }));
+        for (const gc of grantedChats) {
+          const k = "granted:" + gc.id + ":" + (gc.thread_id || 0);
+          const lbl = "Чат: " + (gc.title || gc.id) + (gc.thread_id ? " (тема #" + gc.thread_id + ")" : "");
+          targetSel.append(el("option", { value: k, text: lbl }));
+        }
+        targetSel.append(el("option", { value: "chat", text: "Указать Telegram ID чата вручную" }));
+
+        const matchedGranted = grantedChats.find((gc) => gc.id === cur.chat && (gc.thread_id || 0) === (cur.thread_id || 0));
+        if (cur.target === "alert") targetSel.value = "alert";
+        else if (matchedGranted) targetSel.value = "granted:" + matchedGranted.id + ":" + (matchedGranted.thread_id || 0);
+        else if (cur.chat) targetSel.value = "chat";
+        else targetSel.value = typ.startsWith("node.") ? "alert" : "subscriber";
+
         const chatIn = el("input", {
           type: "text", inputmode: "numeric", spellcheck: "false",
           value: cur.chat ? String(cur.chat) : "",
-          placeholder: typ.startsWith("node.") ? "Обязательно: Telegram ID чата админа" : "Пусто — отправить подписчику из события",
+          placeholder: "Telegram ID чата (например -100…)",
         });
+        const threadIn = el("input", {
+          type: "text", inputmode: "numeric", spellcheck: "false",
+          value: cur.thread_id ? String(cur.thread_id) : "",
+          placeholder: "ID темы форума (опционально)",
+        });
+        const manualWrap = el("div", { class: "grid-2" },
+          el("div", { class: "field" }, el("label", { text: "ID чата получателя" }), chatIn),
+          el("div", { class: "field" }, el("label", { text: "ID темы (thread_id)" }), threadIn));
+        manualWrap.hidden = targetSel.value !== "chat";
+
         const checkChatValidity = () => {
           const v = chatIn.value.trim();
           const num = /^-?\d+$/.test(v) ? Number(v) : NaN;
           const badFormat = v !== "" && (!Number.isSafeInteger(num) || Math.abs(num) > MAX_SAFE_CHAT_ID);
-          const missingNodeChat = typ.startsWith("node.") && cur.on && !cur.chat;
+          const missingNodeChat = targetSel.value === "chat" && typ.startsWith("node.") && cur.on && !cur.chat;
           chatIn.classList.toggle("invalid", badFormat || missingNodeChat);
         };
         checkChatValidity();
+
+        targetSel.onchange = () => {
+          const val = targetSel.value;
+          manualWrap.hidden = val !== "chat";
+          if (val === "alert") {
+            cur.target = "alert";
+            cur.chat = 0;
+            cur.thread_id = 0;
+          } else if (val === "subscriber") {
+            delete cur.target;
+            cur.chat = 0;
+            cur.thread_id = 0;
+          } else if (val.startsWith("granted:")) {
+            const [, cid, tid] = val.split(":");
+            delete cur.target;
+            cur.chat = Number(cid) || 0;
+            cur.thread_id = Number(tid) || 0;
+          } else {
+            delete cur.target;
+          }
+          checkChatValidity();
+          pruneOrKeepHook();
+          onChange();
+          renderHooks();
+        };
+
         chatIn.oninput = () => {
           const v = chatIn.value.trim();
           const num = /^-?\d+$/.test(v) ? Number(v) : 0;
@@ -331,11 +394,19 @@ window.NotifyTab = (() => {
           pruneOrKeepHook();
           onChange();
         };
+        threadIn.oninput = () => {
+          const v = threadIn.value.trim();
+          const num = /^\d+$/.test(v) ? Number(v) : 0;
+          cur.thread_id = (/^\d+$/.test(v) && Number.isSafeInteger(num)) ? num : 0;
+          pruneOrKeepHook();
+          onChange();
+        };
 
         cur.message = cur.message || { text: "", rows: [] };
         card.append(el("div", { class: "stack gap-top" },
           el("label", { class: "switch" }, onCb, el("span", { text: "Отправлять реакцию при событии " + typ })),
-          el("div", { class: "field narrow-input" }, el("label", { text: "ID чата получателя (пусто = клиент из события)" }), chatIn),
+          el("div", { class: "field narrow-input" }, el("label", { text: "Куда отправлять" }), targetSel),
+          manualWrap,
           messageEditor(cur.message, () => { pruneOrKeepHook(); onChange(); }, meta.vars, meta.name)));
       }
       box.append(card);
@@ -378,7 +449,7 @@ window.NotifyTab = (() => {
 
   function applyView(v, force) {
     view = v;
-    $("hooks-warn").hidden = !!(v && v.hook_ready);
+    $("hooks-warn").hidden = !!(v && v.v3 && v.v3.events_ready);
     const raw = clone(v.auto || {});
     const incoming = {
       rules: Array.isArray(raw.rules) ? raw.rules : [],

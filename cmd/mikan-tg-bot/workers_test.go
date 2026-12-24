@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -98,4 +100,19 @@ func TestUpdatePoolRecoversPanicAndDropsOverflowWithoutBlocking(t *testing.T) {
 	}
 	close(block)
 	pool2.Stop()
+}
+
+func TestWriteSelfCheck(t *testing.T) {
+	var buf bytes.Buffer
+	if err := writeSelfCheck(&buf); err != nil {
+		t.Fatalf("writeSelfCheck: %v", err)
+	}
+	got := buf.String()
+	want := `{"ref":"ikzoti/mikan-tg-bot-v3","version":"3.0.0","addon_api":">=3.0 <4"}` + "\n"
+	if got != want {
+		t.Fatalf("self-check = %q, want %q", got, want)
+	}
+	if strings.Contains(got, `\u003c`) || strings.Contains(got, `\u003e`) {
+		t.Fatalf("self-check must not HTML-escape addon_api range: %q", got)
+	}
 }

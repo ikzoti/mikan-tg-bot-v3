@@ -389,14 +389,14 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 		}
 		code = "b"
 	case "trial":
-		if fresh {
-			if s.ok {
-				return btn, false
+		if shop := b.d.Backend.Shop(); !fresh {
+			if !shop.TrialOpen(ctx, chat) {
+				if _, _, paid := shop.TrialOffer(ctx, chat); !paid {
+					return btn, false
+				}
 			}
-		} else if shop := b.d.Backend.Shop(); !shop.TrialOpen(ctx, chat) {
-			if _, _, paid := shop.TrialOffer(ctx, chat); !paid {
-				return btn, false
-			}
+		} else if s.ok && !shop.TrialAllowed(ctx, chat) {
+			return btn, false
 		}
 		code = "tr"
 	case "free":
@@ -406,6 +406,11 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 			}
 		}
 		code = "fp"
+	case "balance":
+		if !fresh && !b.balanceEnabled(ctx, chat) {
+			return btn, false
+		}
+		code = "bl"
 	case "support":
 		sup := b.supportURL(ctx)
 		if sup == "" {
@@ -419,6 +424,9 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 			return btn, false
 		}
 		if a.Do == "promo" {
+			if !fresh && !b.promoAccepted(ctx, chat) {
+				return btn, false
+			}
 			u += "#promocodes"
 		}
 		btn.WebApp = &tgate.WebApp{URL: u}
@@ -582,8 +590,17 @@ func (b *Bot) onTagged(ctx context.Context, q *tgate.CallbackQuery, rest string)
 	})
 }
 
-func canCopy(link string) bool { return tgate.SafeURL(link) && utf8.RuneCountInString(link) <= 256 }
-func canQR(link string) bool   { return tgate.SafeURL(link) && len(link) <= 2953 }
+func isMikanPlaceholder(s string) bool {
+	return strings.HasPrefix(s, "{{mikan:") && strings.HasSuffix(s, "}}")
+}
+
+func canCopy(link string) bool {
+	return isMikanPlaceholder(link) || (tgate.SafeURL(link) && utf8.RuneCountInString(link) <= 256)
+}
+
+func canQR(link string) bool {
+	return isMikanPlaceholder(link) || (tgate.SafeURL(link) && len(link) <= 2953)
+}
 
 func needsTariff(rows [][]plus.Action) bool {
 	for _, row := range rows {

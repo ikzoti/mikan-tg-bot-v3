@@ -1,5 +1,6 @@
-# On tag v<version>, runs tests, builds linux/amd64+arm64 image to ghcr.io,
-# and publishes a GitHub Release with mikan-addon.json (and optional ed25519 .sig).
+# On tag v<version>, runs Go + UI security tests, builds linux/amd64+arm64 distroless image
+# to ghcr.io, stamps version/commit/digest/publisher.key/ui.bundle into mikan.addon.json,
+# signs it with Ed25519 (MIKAN_ADDON_KEY -> mikan.addon.json.sig), and publishes a GitHub Release.
 name: release
 on:
   push:
@@ -21,13 +22,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-      - name: Test Go & Node
+      - name: Test Go & UI security
         run: |
           go vet ./...
           go test -race ./...
-          npm ci --ignore-scripts
-          npm test
+          node --test service/ui_security.test.js
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -39,8 +38,10 @@ jobs:
         id: meta
         run: |
           echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          echo "id=$(jq -r .id addon.json)" >> "$GITHUB_OUTPUT"
+          echo "ref=$(jq -r .ref mikan.addon.json)" >> "$GITHUB_OUTPUT"
+          echo "ns=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "bundle=$(go run ./tools/sign -bundle)" >> "$GITHUB_OUTPUT"
       - name: Build and push image
         id: build
         uses: docker/build-push-action@v6
@@ -54,29 +55,47 @@ jobs:
             ${{ steps.meta.outputs.image }}:latest
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
-            ADDON_ID=${{ steps.meta.outputs.id }}
+            ADDON_REF=${{ steps.meta.outputs.ref }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
-      - name: Build mikan-addon.json
-        run: |
-          jq --arg v "${{ steps.meta.outputs.version }}" \
-             --arg img "${{ steps.meta.outputs.image }}" \
-             --arg dig "${{ steps.build.outputs.digest }}" \
-             --arg home "https://github.com/${GITHUB_REPOSITORY}" \
-             '. + {version: $v, image: $img, digest: $dig, homepage: $home}' addon.json > mikan-addon.json
-          cat mikan-addon.json
-      - name: Sign manifest
+      - name: Stamp mikan.addon.json
         env:
           KEY: ${{ secrets.MIKAN_ADDON_KEY }}
-        if: env.KEY != ''
-        run: go run ./tools/sign -key-env KEY mikan-addon.json > mikan-addon.json.sig
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "MIKAN_ADDON_KEY secret is required for Mikan v3 author signing" >&2
+            exit 1
+          fi
+          pub="$(go run ./tools/sign -key-env KEY -public)"
+          jq --arg v "${{ steps.meta.outputs.version }}" \
+             --arg ns "${{ steps.meta.outputs.ns }}" \
+             --arg pub "$pub" \
+             --arg img "${{ steps.meta.outputs.image }}" \
+             --arg dig "${{ steps.build.outputs.digest }}" \
+             --arg repo "github.com/${GITHUB_REPOSITORY}" \
+             --arg sha "${GITHUB_SHA}" \
+             --arg home "https://github.com/${GITHUB_REPOSITORY}" \
+             --arg bundle "${{ steps.meta.outputs.bundle }}" \
+             '.version = $v
+              | .homepage = $home
+              | .source = {repo: $repo, commit: $sha}
+              | .publisher = {ns: $ns, key: $pub}
+              | .runtime.image = $img
+              | .runtime.digest = $dig
+              | .contributes.ui.bundle = $bundle' mikan.addon.json > release.mikan.addon.json
+          mv release.mikan.addon.json mikan.addon.json
+          cat mikan.addon.json
+      - name: Sign and verify manifest (Ed25519 v3)
+        env:
+          KEY: ${{ secrets.MIKAN_ADDON_KEY }}
+        run: |
+          go run ./tools/sign -key-env KEY mikan.addon.json > mikan.addon.json.sig
+          go run ./tools/sign -verify mikan.addon.json.sig mikan.addon.json
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          files=mikan-addon.json
-          [ -f mikan-addon.json.sig ] && files="$files mikan-addon.json.sig"
-          gh release create "$GITHUB_REF_NAME" $files \
+          gh release create "$GITHUB_REF_NAME" mikan.addon.json mikan.addon.json.sig \
             --title "$GITHUB_REF_NAME" \
-            --notes "Docker image: \`${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}\`"
+            --notes "Mikan Addon Protocol v3 release. Docker image: \`${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}\`"

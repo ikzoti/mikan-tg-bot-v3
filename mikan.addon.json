@@ -1,0 +1,267 @@
+{
+  "manifest": 3,
+  "ref": "ikzoti/mikan-tg-bot-v3",
+  "version": "3.0.0",
+  "name": {
+    "ru": "Telegram-бот подписчиков (v3)",
+    "en": "Telegram Subscribers Bot (v3)"
+  },
+  "description": {
+    "ru": "Конструктор меню и системных экранов с превью, баланс и пополнение, сегментированные рассылки, автосообщения, реакции на события и защита от флуда для Mikan v3.",
+    "en": "Visual menu and system screen builder with live preview, balance & top-ups, segmented broadcasts, automations, event reactions, and anti-abuse protection for Mikan v3."
+  },
+  "homepage": "https://github.com/ikzoti/mikan-tg-bot-v3",
+  "source": {
+    "repo": "github.com/ikzoti/mikan-tg-bot-v3",
+    "commit": "0000000000000000000000000000000000000000"
+  },
+  "publisher": {
+    "ns": "ikzoti",
+    "key": "ed25519:REPLACE_ON_RELEASE_FROM_MIKAN_ADDON_KEY"
+  },
+  "engines": {
+    "addon-api": ">=3.0 <4"
+  },
+  "runtime": {
+    "type": "container",
+    "image": "ghcr.io/ikzoti/mikan-tg-bot-v3",
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "mem_mb": 128,
+    "cpus": 0.25
+  },
+  "permissions": [
+    {
+      "scope": "bot:holder",
+      "limits": {
+        "messages_per_day": 5000
+      },
+      "why": {
+        "ru": "Отвечать подписчикам в Telegram-боте, показывать меню, уведомления и рассылки",
+        "en": "Answer subscribers in the Telegram bot, show menus, notices, and broadcasts"
+      }
+    },
+    {
+      "scope": "bot:notices",
+      "why": {
+        "ru": "Доставлять уведомления об оплате, возвратах, сроке, трафике, балансе и переносе подписки",
+        "en": "Deliver payment, refund, expiry, traffic, balance, and transfer notices"
+      }
+    },
+    {
+      "scope": "bot:chats",
+      "optional": true,
+      "limits": {
+        "messages_per_day": 1000
+      },
+      "why": {
+        "ru": "Публиковать реакции на события в чаты и каналы персонала, выданные админом",
+        "en": "Post event notifications to staff chats and channels granted by the admin"
+      }
+    },
+    {
+      "scope": "alerts:send",
+      "optional": true,
+      "why": {
+        "ru": "Отправлять алерты администратору о падении/поднятии узлов и возвратах",
+        "en": "Send admin alerts on node status changes and payment refunds"
+      }
+    },
+    {
+      "scope": "accounts:read",
+      "objects": "subject",
+      "why": {
+        "ru": "Показывать собеседнику его подписки, предложения магазина, баланс и проверку канала",
+        "en": "Show the active subscriber their subscriptions, shop offers, balance, and channel membership"
+      }
+    },
+    {
+      "scope": "accounts:act",
+      "objects": "subject",
+      "why": {
+        "ru": "Переключать текущую подписку, обновлять сообщение меню, отвязывать устройства и перевыпускать ссылку",
+        "en": "Switch active subscription, persist menu message ID, unbind devices, and reissue subscription links"
+      }
+    },
+    {
+      "scope": "accounts:link",
+      "objects": "subject",
+      "optional": true,
+      "limits": {
+        "transfers_per_day": 50
+      },
+      "why": {
+        "ru": "Позволять подписчику отвязывать подписку от своего аккаунта Telegram (с подтверждением панели)",
+        "en": "Allow subscribers to unlink a subscription from their Telegram account (confirmed by panel)"
+      }
+    },
+    {
+      "scope": "users:read",
+      "objects": "all",
+      "fields": [
+        "pii"
+      ],
+      "optional": true,
+      "why": {
+        "ru": "Фильтровать рассылки и автоцепочки по тарифам и срокам окончания подписок",
+        "en": "Filter broadcasts and time-based automations by tariff and subscription expiry"
+      }
+    },
+    {
+      "scope": "devices:read",
+      "objects": "subject",
+      "fields": [
+        "pii"
+      ],
+      "why": {
+        "ru": "Показывать собеседнику список его привязанных устройств",
+        "en": "Display the active subscriber's bound devices"
+      }
+    },
+    {
+      "scope": "billing:invoice",
+      "objects": "subject",
+      "why": {
+        "ru": "Выставлять счета на покупку/продление, пакеты трафика, устройства, пробный и бесплатный тариф",
+        "en": "Create invoices for subscriptions, traffic packages, extra devices, trials, and free plans"
+      }
+    },
+    {
+      "scope": "service:read",
+      "why": {
+        "ru": "Читать название сервиса, ссылку на поддержку, режим привязки устройств и лимит подписок",
+        "en": "Read service brand, support URL, device binding mode, and subscription limit"
+      }
+    },
+    {
+      "scope": "catalog:read",
+      "why": {
+        "ru": "Получать список тарифов для отображения витрины магазина и фильтров рассылок",
+        "en": "Read tariff catalog for shop display and broadcast filtering"
+      }
+    },
+    {
+      "scope": "events.nodes:read",
+      "optional": true,
+      "why": {
+        "ru": "Реагировать на события падения и восстановления узлов",
+        "en": "React to node down/up events"
+      }
+    },
+    {
+      "scope": "events.payments:read",
+      "objects": "all",
+      "fields": [
+        "pii"
+      ],
+      "optional": true,
+      "why": {
+        "ru": "Запускать настроенные реакции на оплаты, возвраты и пополнения баланса",
+        "en": "Run configured reactions on payments, refunds, and balance top-ups"
+      }
+    },
+    {
+      "scope": "events.users:read",
+      "objects": "all",
+      "fields": [
+        "pii"
+      ],
+      "optional": true,
+      "why": {
+        "ru": "Запускать реакции на создание, бонусы, триал, смену тарифа и истечение подписок",
+        "en": "Run reactions on subscription creation, grants, trials, tariff switches, and expiry"
+      }
+    },
+    {
+      "scope": "events.devices:read",
+      "objects": "all",
+      "fields": [
+        "pii"
+      ],
+      "optional": true,
+      "why": {
+        "ru": "Отправлять уведомления при привязке или отвязке устройства",
+        "en": "Send notifications when a device is bound or unbound"
+      }
+    }
+  ],
+  "settings": {
+    "type": "object",
+    "properties": {
+      "link_hosts": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "string",
+          "format": "host"
+        },
+        "x-mikan-links": true,
+        "title": {
+          "ru": "Разрешённые домены для кнопок-ссылок и медиа",
+          "en": "Allowed domains for link buttons and media URLs"
+        },
+        "description": {
+          "ru": "Домены, на которые могут вести URL-кнопки в вашем меню и рассылках (одобряются через окно согласия Mikan)",
+          "en": "Hostnames allowed in custom menu/broadcast URL buttons and media links (approved in Mikan consent)"
+        }
+      },
+      "media_egress_hosts": {
+        "type": "array",
+        "maxItems": 16,
+        "items": {
+          "type": "string",
+          "format": "host"
+        },
+        "x-mikan-egress": true,
+        "title": {
+          "ru": "Домены для автозагрузки картинок и файлов",
+          "en": "Hosts for fallback media downloading"
+        },
+        "description": {
+          "ru": "Если Telegram не может скачать картинку по URL напрямую, бот скачает её через egress-прокси Mikan только с этих доменов",
+          "en": "When Telegram cannot fetch a media URL directly, the bot downloads it via Mikan egress proxy only from these hosts"
+        }
+      }
+    }
+  },
+  "contributes": {
+    "bot": {
+      "holder": true
+    },
+    "events": {
+      "subscribe": [
+        "payment.paid",
+        "payment.refunded",
+        "user.created",
+        "user.granted",
+        "user.expiring",
+        "user.expired",
+        "user.started",
+        "user.switched",
+        "user.reissued",
+        "user.removed",
+        "traffic.90",
+        "traffic.100",
+        "trial.started",
+        "trial.not_given",
+        "device.bound",
+        "device.unbound",
+        "node.down",
+        "node.up",
+        "balance.topup"
+      ]
+    },
+    "ui": {
+      "bundle": "sha256:92577f4edf68c8fc41db9f60bbd5902e4e3793c932fd014d0a1f6fbe62b5bb72",
+      "pages": [
+        {
+          "id": "settings",
+          "title": {
+            "ru": "Бот подписчиков",
+            "en": "Subscribers Bot"
+          },
+          "nav": true
+        }
+      ]
+    }
+  }
+}

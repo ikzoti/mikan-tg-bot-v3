@@ -1,41 +1,19 @@
 package main
 
 import (
-	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
-	"os"
-	"sync"
+	"strings"
 	"time"
 
 	addonpage "mikanbot/internal/addon"
-	"mikanbot/internal/events"
-	"mikanbot/internal/integration"
 	"mikanbot/internal/plus"
 	"mikanbot/internal/tgbot"
+	"mikanbot/internal/v3"
 )
 
-type pageConf struct {
-	state  string
-	id     string
-	listen string
-	token  string
-}
-
-func pageOfEnv() pageConf {
-	p := pageConf{state: os.Getenv("BOT_ADDON_STATE"), id: cmp.Or(os.Getenv("BOT_ADDON_ID"), addonID)}
-	if p.state != "" {
-		p.listen = cmp.Or(os.Getenv("BOT_LISTEN"), "127.0.0.1:18495")
-		return p
-	}
-	p.listen, p.token = os.Getenv("MIKAN_ADAPTER_LISTEN"), os.Getenv("MIKAN_ADAPTER_TOKEN")
-	if p.token == "" {
-		p.listen = ""
-	}
-	return p
-}
-
-func (a *addon) plus(ac access, page pageConf, sock string) {
+func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 	kv := a.kv
 	set := plus.NewStore(kv, a.log)
 	a.bot.Plus(set, a.log)
@@ -43,93 +21,16 @@ func (a *addon) plus(ac access, page pageConf, sock string) {
 		Menu:       plus.NewMenu(kv, a.log),
 		Auto:       plus.NewAuto(kv, a.log, time.Now),
 		Chats:      plus.NewChats(kv, a.log, time.Now),
+		Users:      plus.NewUsers(a.v3, a.log),
 		Broadcasts: plus.NewBroadcasts(kv),
 		Stats:      plus.NewStats(kv, a.log, time.Now),
 	}
-	conn := integration.New(kv, sock)
-	client := conn.Client()
-	a.backend.UseSDK(client)
-	var (
-		readyMu sync.Mutex
-		readyAt time.Time
-	)
-	a.ready = func(ctx context.Context) error {
-		readyMu.Lock()
-		if !readyAt.IsZero() && time.Since(readyAt) < 3*time.Second {
-			readyMu.Unlock()
-			return nil
-		}
-		readyMu.Unlock()
-		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		_, err := a.backend.ReadConfig(rctx)
-		if err == nil {
-			readyMu.Lock()
-			readyAt = time.Now()
-			readyMu.Unlock()
-		}
-		return err
-	}
-	ex.Users = plus.NewSDKUsers(client, a.log, func(ctx context.Context, tg int64) ([]int64, error) {
-		account, err := a.backend.Context(ctx, tg)
-		var ids []int64
-		for _, u := range account.Links {
-			ids = append(ids, u.ID)
-		}
-		return ids, err
-	})
 	a.bot.PlusExtras(ex)
-	hooks := integration.NewInbox(kv, conn)
-	a.extra = append(a.extra, func(ctx context.Context) {
-		// Wait for Auto and Chats to finish initial KV load before draining queued webhooks,
-		// so slow startup never burns per-event retry attempts into DLQ.
-		for ctx.Err() == nil && (!ex.Auto.Loaded() || !ex.Chats.Loaded()) {
-			sleep(ctx, 500*time.Millisecond)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		whenReady := func(f func(context.Context, events.Event) error) func(context.Context, events.Event) error {
-			return func(ctx context.Context, e events.Event) error {
-				if !ex.Auto.Loaded() || !ex.Chats.Loaded() {
-					return errors.New("загрузка настроек")
-				}
-				if !a.bot.Holds(ctx) {
-					return nil
-				}
-				if err := a.ready(ctx); err != nil {
-					return err
-				}
-				return f(ctx, e)
-			}
-		}
-		hooks.Run(ctx, a.log, whenReady(a.bot.WebhookMessage), whenReady(a.bot.HandleEvent))
-	})
-	a.extra = append(a.extra, set.Run, ex.Menu.Run, ex.Auto.Run, ex.Chats.Run, ex.Stats.Run, a.bot.AutoRun, a.bot.BroadcastRun,
-		func(ctx context.Context) {
-			ex.Users.Run(ctx, 10*time.Minute, func(byTg map[int64][]plus.Sub) {
-				if !ex.Chats.Loaded() {
-					return
-				}
-				tgs := make([]int64, 0, len(byTg))
-				for tg := range byTg {
-					tgs = append(tgs, tg)
-				}
-				if n := ex.Chats.Seed(tgs); n > 0 {
-					a.log.Info("chats seeded from panel subscribers", "n", n)
-				}
-			})
-		})
-	if page.listen == "" {
-		return
-	}
-	d := addonpage.Deps{
-		Connection:      conn,
-		Webhook:         hooks,
-		WebhookDiag:     hooks,
-		ID:              page.id,
-		State:           page.state,
-		Token:           page.token,
+
+	eventDiag := addonpage.NewEventDiag()
+	disp := addonpage.NewDispatcher(addonpage.Deps{
+		V3:              a.v3,
+		EventDiag:       eventDiag,
 		Version:         version,
 		Set:             set,
 		Log:             a.log,
@@ -150,10 +51,133 @@ func (a *addon) plus(ac access, page pageConf, sock string) {
 		PanelNotify:     a.bot.PanelNotify,
 		Brand:           a.backend.Brand,
 		GuardMetrics:    a.bot.Guard().Snapshot,
-	}
-	a.extra = append(a.extra, func(ctx context.Context) {
-		if err := addonpage.Serve(ctx, page.listen, d); err != nil {
-			a.log.Error("settings page server failed", "listen", page.listen, "err", err)
-		}
 	})
+
+	waitReady := func(ctx context.Context) error {
+		for ctx.Err() == nil && (!ex.Auto.Loaded() || !ex.Chats.Loaded()) {
+			sleep(ctx, 250*time.Millisecond)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+
+	inbox := v3.NewInboxRunner(a.v3, v3.InboxHandlers{
+		OnUIRPC: disp.HandleUIRPC,
+		OnConfigure: func(ctx context.Context, _ json.RawMessage) (bool, []v3.CheckProblem) {
+			a.backend.InvalidateConfig()
+			disp.InvalidateCache()
+			_, _ = a.v3.RefreshChats(ctx)
+			return true, nil
+		},
+		OnCheck: func(ctx context.Context) (string, []v3.CheckProblem) {
+			if !a.bot.Holds(ctx) {
+				return "degraded", []v3.CheckProblem{{
+					Code: "not_holder",
+					Message: map[string]string{
+						"ru": "Бот сейчас передан другому аддону или встроенному боту панели.",
+						"en": "The bot is currently held by another addon or the built-in panel bot.",
+					},
+				}}
+			}
+			return "ok", nil
+		},
+		OnMigrate: func(ctx context.Context, from string) error {
+			a.log.Info("running v3 lifecycle.migrate", "from", from)
+			return migrateV2KV(ctx, kv, a.log)
+		},
+		OnGrant: func(ctx context.Context) {
+			a.backend.InvalidateConfig()
+			disp.InvalidateCache()
+			ex.Users.Wake()
+		},
+		OnStop: func() {
+			a.log.Info("received v3 stop control item, shutting down gracefully")
+			if stop != nil {
+				stop()
+			}
+		},
+		OnNotice: func(ctx context.Context, id int64, n v3.BotNotice) error {
+			if err := waitReady(ctx); err != nil {
+				return err
+			}
+			if !a.bot.Holds(ctx) {
+				return nil
+			}
+			err := a.bot.HandleNotice(ctx, id, n)
+			eventDiag.Record(id, "bot.notice", n.Type, err)
+			return err
+		},
+		OnEvent: func(ctx context.Context, ev v3.EventEnvelope) error {
+			if err := waitReady(ctx); err != nil {
+				return err
+			}
+			if !a.bot.Holds(ctx) {
+				return nil
+			}
+			err := a.bot.HandleV3Event(ctx, a.v3, ev)
+			eventDiag.Record(ev.ID, "event", ev.Type, err)
+			return err
+		},
+		OnGap: func(_ context.Context, after, resume int64) {
+			a.log.Warn("v3 events lane gap detected", "after", after, "resume", resume)
+			eventDiag.Record(resume, "gap", "events.gap", nil)
+		},
+	}, a.log)
+
+	// Run v3 inbox pollers (2x interactive, 1x control, 1x events) + KV stores + background workers.
+	a.extra = append(a.extra,
+		inbox.Run,
+		set.Run,
+		ex.Menu.Run,
+		ex.Auto.Run,
+		ex.Chats.Run,
+		ex.Stats.Run,
+		a.bot.AutoRun,
+		a.bot.BroadcastRun,
+		func(ctx context.Context) {
+			ex.Users.Run(ctx, 10*time.Minute, func(byTg map[int64][]plus.Sub) {
+				if !ex.Chats.Loaded() {
+					return
+				}
+				tgs := make([]int64, 0, len(byTg))
+				for tg := range byTg {
+					tgs = append(tgs, tg)
+				}
+				if n := ex.Chats.Seed(tgs); n > 0 {
+					a.log.Info("chats seeded from panel subscribers", "n", n)
+				}
+			})
+		},
+	)
+	_ = ctx
+}
+
+// migrateV2KV removes obsolete v2 credentials and webhook queue/DLQ keys when upgrading
+// an installation from v2 to v3, while preserving all bot settings, menus, automations,
+// chats, broadcasts, and stats untouched.
+func migrateV2KV(ctx context.Context, kv *plus.KV, log interface{ Info(string, ...any); Warn(string, ...any) }) error {
+	for _, key := range []string{"integration", "hook.log"} {
+		if err := kv.Delete(ctx, key); err != nil && !errors.Is(err, plus.ErrNotFound) {
+			log.Warn("migrate: failed to delete legacy key", "key", key, "err", err)
+		}
+	}
+	removed := 0
+	for _, prefix := range []string{"hook.q.", "hook.dlq."} {
+		keys, err := kv.Keys(ctx, prefix)
+		if err != nil {
+			log.Warn("migrate: failed to list legacy keys", "prefix", prefix, "err", err)
+			continue
+		}
+		for _, k := range keys {
+			if strings.HasPrefix(k, prefix) {
+				if err := kv.Delete(ctx, k); err == nil {
+					removed++
+				}
+			}
+		}
+	}
+	log.Info("migrate: v2 -> v3 KV cleanup complete", "removed_hook_keys", removed)
+	return nil
 }

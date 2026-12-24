@@ -69,6 +69,10 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		return textPage(b.trialInvoice(ctx, w, chat, arg))
 	case "fp":
 		return textPage(b.takeFree(ctx, cfg, w, chat))
+	case "bl":
+		return textPage(b.balanceScreen(ctx, w, chat, notice))
+	case "bt":
+		return textPage(b.topupScreen(ctx, cfg, w, chat, notice))
 	}
 	if !ok {
 		if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
@@ -173,7 +177,15 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	case "qr":
 		vars := getVars()
 		if canQR(vars["link"]) {
-			return menuPage{qr: vars["link"], kb: &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "c"}}}}}
+			qrVal := vars["link"]
+			if strings.HasPrefix(qrVal, "{{mikan:sub_link") {
+				if u.ID > 0 {
+					qrVal = "{{mikan:sub_qr:" + strconv.FormatInt(u.ID, 10) + "}}"
+				} else {
+					qrVal = "{{mikan:sub_qr}}"
+				}
+			}
+			return menuPage{qr: qrVal, kb: &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "c"}}}}}
 		}
 		fallthrough
 	case "c":
@@ -250,6 +262,9 @@ func (b *Bot) welcome(ctx context.Context, cfg Config, w *words, chat int64, not
 	if b.canBuyNew(ctx) {
 		rows = append(rows, []tgate.Button{{Text: w.buy, CallbackData: "b"}})
 	}
+	if btn, ok := b.balanceButton(ctx, w, chat); ok {
+		rows = append(rows, []tgate.Button{btn})
+	}
 	if sup := b.menuSupport(ctx, cfg); sup != "" {
 		rows = append(rows, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})
 	}
@@ -293,16 +308,30 @@ func (b *Bot) menu(ctx context.Context, cfg Config, w *words, chat int64, subs i
 		default:
 			continue
 		}
+		if mb.Icon != "" {
+			btn.Icon = mb.Icon
+		}
 		if mb.Row && len(rows) > 0 && len(rows[len(rows)-1]) < 3 {
 			rows[len(rows)-1] = append(rows[len(rows)-1], btn)
 		} else {
 			rows = append(rows, []tgate.Button{btn})
 		}
 	}
+	// Show trial button in main menu as well when panel offers it to this account
+	// (e.g. trial_test_tg_ids testers who already hold a subscription).
+	shop := b.d.Backend.Shop()
+	if o, _, ok := shop.TrialOffer(ctx, chat); ok {
+		rows = append(rows, []tgate.Button{{Text: fmt.Sprintf(w.trialPaid, w.cheapest(billing.Offer{Stars: o.Stars, Rub: o.Rub})), CallbackData: "tr"}})
+	} else if shop.TrialOpen(ctx, chat) {
+		rows = append(rows, []tgate.Button{{Text: w.trial, CallbackData: "tr"}})
+	}
 	if btn, ok := b.freeButton(ctx, cfg, w, chat); ok {
 		rows = append(rows, []tgate.Button{btn})
 	}
-	if u := b.miniAppURL(ctx, cfg); u != "" && cfg.PromoButton {
+	if btn, ok := b.balanceButton(ctx, w, chat); ok {
+		rows = append(rows, []tgate.Button{btn})
+	}
+	if u := b.miniAppURL(ctx, cfg); u != "" && cfg.PromoButton && b.promoAccepted(ctx, chat) {
 		rows = append(rows, []tgate.Button{{Text: w.promo, WebApp: &tgate.WebApp{URL: u + "#promocodes"}}})
 	}
 	if subs > 1 && !b.subsInSub() {
@@ -316,6 +345,13 @@ func (b *Bot) pageButton(ctx context.Context, cfg Config, w *words, label string
 		return tgate.Button{Text: label, WebApp: &tgate.WebApp{URL: u}}, true
 	}
 	return tgate.Button{}, false
+}
+
+func (b *Bot) promoAccepted(ctx context.Context, chat int64) bool {
+	if pc, ok := b.d.Backend.(PromoChecker); ok {
+		return pc.PromoCodes(ctx, chat)
+	}
+	return true
 }
 
 const devicesPerPage = 10
@@ -542,6 +578,9 @@ func (b *Bot) act(ctx context.Context, cfg Config, chat int64, data string) (scr
 				continue
 			}
 			if err := b.d.Backend.Unlink(ctx, id); err != nil {
+				if errors.Is(err, ErrConfirmationPending) {
+					return "s", confirmPendingNotice(cfg.Lang)
+				}
 				b.d.Log.Warn("telegram: remove subscription", "user", id, "err", err)
 				return "s", ""
 			}
@@ -549,6 +588,12 @@ func (b *Bot) act(ctx context.Context, cfg Config, chat int64, data string) (scr
 			return "m", fmt.Sprintf(w.removed, s.Name)
 		}
 		return "m", ""
+	case "bt":
+		return b.actTopupStart(ctx, wordsFor(cfg.Lang), chat)
+	case "ba":
+		return b.actTopupAmount(ctx, wordsFor(cfg.Lang), chat, arg)
+	case "bx":
+		return b.actTopupCancel(ctx, wordsFor(cfg.Lang), chat)
 	}
 	return data, ""
 }

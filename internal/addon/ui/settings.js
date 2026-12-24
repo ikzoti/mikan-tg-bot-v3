@@ -13,10 +13,7 @@
   let savebarTimer = null;
   let activeTab = "menu";
   let initialTabPicked = false;
-  let sdkSaving = false;
-  let hookSaving = false;
   let exporting = false;
-  let clearingDLQ = false;
   const MAX_SAFE_CHAT_ID = 2 ** 52;
 
   function normalizeSettings(raw, deepCopy = true) {
@@ -92,9 +89,6 @@
     for (const p of document.querySelectorAll(".tab-panel")) {
       p.hidden = p.dataset.panel !== name;
     }
-    if (view) {
-      $("setup-banner").hidden = !!view.sdk_ready || activeTab === "settings";
-    }
     if (name === "broadcast") {
       BroadcastTab.load();
       BroadcastTab.syncPreview();
@@ -116,19 +110,15 @@
     if (!v.loaded) {
       pill.className = "pill bad";
       pill.textContent = "Нет связи с KV";
-    } else if (!v.sdk_ready) {
-      pill.className = "pill warn";
-      pill.textContent = "Нет подключения";
     } else if (!v.holder) {
       pill.className = "pill warn";
       pill.textContent = "Бот у другого аддона";
     } else {
       pill.className = "pill good";
-      pill.textContent = "Работает";
+      pill.textContent = "Работает (v3)";
     }
 
     $("holder-banner").hidden = !!v.holder;
-    $("setup-banner").hidden = !!v.sdk_ready || activeTab === "settings";
 
     const ref = $("refused-banner");
     if (v.refused && v.refused.text) {
@@ -148,12 +138,45 @@
       }
     }
 
-    $("sdk-pill").className = "pill " + (v.sdk_ready ? "good" : "warn");
-    $("sdk-pill").textContent = v.sdk_ready ? "Подключено" : "Не настроено";
-    $("hook-pill").className = "pill " + (v.hook_ready ? "good" : "warn");
-    $("hook-pill").textContent = v.hook_ready ? "Секрет задан" : "Не настроено";
-    $("hook-url").value = v.webhook_url || "";
-    $("version-info").textContent = "mikan-tg-bot " + (v.version || "dev");
+    const v3Info = v.v3 || {};
+    $("v3-pill").className = "pill " + (v.loaded ? "good" : "warn");
+    $("v3-pill").textContent = v.loaded ? ("Addon API " + (v3Info.addon_api || "3.0")) : "Нет связи";
+    $("v3-meta").textContent = [
+      v3Info.iid ? ("Установка: " + v3Info.iid) : "",
+      v.subscribers_ready ? "Список подписчиков загружен" : "Список подписчиков недоступен (нужно право users:read для всех)",
+      v3Info.alerts_ready ? "Алерты админу (alerts:send) включены" : "Алерты админу (alerts:send) не выданы",
+    ].filter(Boolean).join(" · ");
+
+    const scopesBox = $("v3-scopes");
+    scopesBox.replaceChildren();
+    const scopes = v3Info.scopes || [];
+    if (!scopes.length) {
+      scopesBox.append(el("span", { class: "muted small", text: "Список прав загрузится после рукопожатия с панелью." }));
+    } else {
+      for (const sc of scopes) {
+        scopesBox.append(el("span", { class: "badge good", text: sc }));
+      }
+      for (const denied of v3Info.denied_optional || []) {
+        scopesBox.append(el("span", { class: "badge", text: "не выдано: " + denied }));
+      }
+    }
+
+    const chatsBox = $("v3-chats");
+    chatsBox.replaceChildren();
+    const gchats = v3Info.granted_chats || [];
+    if (!gchats.length) {
+      chatsBox.append(el("span", { class: "muted small", text: "Чаты не выданы. Чтобы бот мог писать в рабочий чат/канал, выдайте право bot:chats в карточке аддона в Mikan." }));
+    } else {
+      for (const ch of gchats) {
+        const label = (ch.title || ch.type || "Чат") + " (ID " + ch.id + (ch.thread_id ? ", тема #" + ch.thread_id : "") + ")";
+        chatsBox.append(el("div", { class: "small" }, el("code", { text: label })));
+      }
+    }
+
+    const lookNote = $("v3-look-note");
+    if (lookNote) lookNote.hidden = !!v3Info.button_look_supported;
+
+    $("version-info").textContent = "mikan-tg-bot " + (v.version || "3.0.0");
   }
 
   function syncGuardFieldsDisabled(enabled) {
@@ -178,13 +201,13 @@
 
   function renderDiagnostics(d) {
     const stats = $("diag-stats");
-    const wh = d.webhook || { queue_count: 0, dlq: [], recent: [] };
+    const ev = d.events || { delivered: 0, failed: 0, recent: [] };
     const gm = d.guard || {};
     const boxes = [
       ["Владение ботом", d.holder ? "Активен" : "Не передан", d.holder ? "good" : "warn"],
-      ["В очереди вебхуков", String(wh.queue_count || 0), wh.queue_count > 10 ? "warn" : ""],
-      ["Сбоев доставки", String((wh.dlq || []).length), (wh.dlq || []).length > 0 ? "bad" : "good"],
-      ["Последний вебхук", ago(wh.last_received_at), ""],
+      ["Доставлено событий", String(ev.delivered || 0), "good"],
+      ["Ошибок обработки", String(ev.failed || 0), ev.failed > 0 ? "bad" : ""],
+      ["Последнее событие", ago(ev.last_at), ""],
       ["Отброшено групп", String(gm.dropped_non_private || 0), ""],
       ["Заблокировано флуда", String(gm.rate_limited || 0), ""],
       ["Остановлено перебора", String(gm.link_throttled || 0), ""],
@@ -194,70 +217,24 @@
         el("div", { class: "muted small", text: lbl }),
         el("div", { class: "stat-val", style: cls ? `color:var(--${cls})` : "", text: val }))));
 
-    // DLQ section
-    const dlqBox = $("diag-dlq");
-    const dlq = wh.dlq || [];
-    $("dlq-clear").hidden = dlq.length === 0;
-    dlqBox.replaceChildren();
-    if (!dlq.length) {
-      dlqBox.append(el("p", { class: "empty small", text: "Очередь сбоев пуста — все вебхуки доставляются штатно." }));
-    } else {
-      for (const item of dlq) {
-        const retryBtn = el("button", {
-          type: "button", class: "btn tiny primary", text: "Повторить",
-          onclick: async () => {
-            retryBtn.disabled = true;
-            const r = await rpc("POST", "/dlq/retry", { key: item.key }, 15000);
-            if (r.status === 200 && r.body && typeof r.body === "object") {
-              renderDiagnostics(r.body);
-            } else {
-              retryBtn.disabled = false;
-              showError(failText(r));
-            }
-          },
-        });
-        const delBtn = el("button", {
-          type: "button", class: "btn tiny danger", text: "Удалить",
-          onclick: async () => {
-            delBtn.disabled = true;
-            const r = await rpc("POST", "/dlq/delete", { key: item.key }, 15000);
-            if (r.status === 200 && r.body && typeof r.body === "object") {
-              renderDiagnostics(r.body);
-            } else {
-              delBtn.disabled = false;
-              showError(failText(r));
-            }
-          },
-        });
-        dlqBox.append(el("div", { class: "subcard gap-top-sm" },
-          el("div", { class: "row between wrap" },
-            el("div", { class: "row wrap" },
-              el("code", { text: item.event?.type || "corrupt" }),
-              el("span", { class: "badge bad", text: `ID #${item.event?.id || item.key} · попыток: ${item.attempts}` }),
-              el("span", { class: "muted small", text: fmtTime(item.failed_at) })),
-            el("div", { class: "row" }, retryBtn, delBtn)),
-          el("div", { class: "small gap-top-sm", style: "color:var(--bad)", text: item.last_err })));
-      }
-    }
-
-    // Recent webhook log table
     const recBox = $("diag-recent");
-    const recent = wh.recent || [];
+    const recent = ev.recent || [];
     recBox.replaceChildren();
     if (!recent.length) {
-      recBox.append(el("p", { class: "empty small", text: "События вебхуков с момента запуска ещё не поступали." }));
+      recBox.append(el("p", { class: "empty small", text: "События и уведомления с момента запуска ещё не поступали." }));
       return;
     }
-    const statusMap = { delivered: ["Доставлен", "good"], retry: ["Повтор", "warn"], dlq: ["Сбой", "bad"], test: ["Тест", "accent"], ignored: ["Пропущен", ""] };
+    const statusMap = { delivered: ["Доставлено", "good"], error: ["Ошибка", "bad"], gap: ["Пропуск", "warn"] };
     const table = el("table", { class: "log-table" },
-      el("thead", {}, el("tr", {}, el("th", { text: "Время" }), el("th", { text: "Событие" }), el("th", { text: "Статус" }), el("th", { text: "Детали" }))),
-      el("tbody", {}, ...recent.slice(0, 25).map((e) => {
+      el("thead", {}, el("tr", {}, el("th", { text: "Время" }), el("th", { text: "Поток" }), el("th", { text: "Событие" }), el("th", { text: "Статус" }), el("th", { text: "Детали" }))),
+      el("tbody", {}, ...recent.slice(0, 30).map((e) => {
         const [stTxt, stCls] = Object.prototype.hasOwnProperty.call(statusMap, e.status) ? statusMap[e.status] : [e.status, ""];
         return el("tr", {},
           el("td", { text: fmtTime(e.at) }),
+          el("td", { class: "muted", text: e.kind || "event" }),
           el("td", {}, el("code", { text: e.type })),
           el("td", {}, el("span", { class: "badge " + stCls, text: stTxt })),
-          el("td", { class: "muted", text: e.error || (e.attempts ? "попытка " + e.attempts : "OK") }));
+          el("td", { class: "muted", text: e.error || "OK" }));
       })));
     recBox.append(table);
   }
@@ -290,7 +267,7 @@
     BroadcastTab.applyView(v);
     if (!initialTabPicked) {
       initialTabPicked = true;
-      showTab(v.sdk_ready ? "menu" : "settings");
+      showTab("menu");
     }
     updateSavebarNow();
     $("app").setAttribute("aria-busy", "false");
@@ -402,7 +379,6 @@
       if (btn.dataset.subtab === "guard") loadDiagnostics();
     };
   }
-  $("goto-settings").onclick = () => showTab("settings");
   $("goto-sys-screens").onclick = () => { showTab("menu"); MenuTab.openSystemScreen("sub"); };
   $("save-btn").onclick = saveAll;
   $("revert-btn").onclick = () => {
@@ -440,84 +416,8 @@
   $("guard-win").oninput = () => { if (!draftSettings) return; draftSettings.guard.link_window_min = Math.trunc(Number($("guard-win").value)) || 10; updateSavebar(); };
   $("guard-transfer").oninput = () => { if (!draftSettings) return; draftSettings.guard.transfer_cooldown_hours = Math.trunc(Number($("guard-transfer").value)) || 6; updateSavebar(); };
 
-  // SDK & Webhook Integration controls (button onclick + Enter — Mikan iframe sandbox omits allow-forms)
-  async function saveSDK() {
-    if (sdkSaving) return;
-    const base = $("sdk-base").value.trim();
-    const key = $("sdk-key").value.trim();
-    if (!base || !key) {
-      $("sdk-result").textContent = "Укажите HTTPS-адрес API (до /api/v1) и API-ключ (mk_…).";
-      return;
-    }
-    sdkSaving = true;
-    $("sdk-save").disabled = true;
-    $("sdk-result").textContent = "Проверяю подключение…";
-    try {
-      const r = await rpc("PUT", "/integration", { base, key }, 20000);
-      if (r.status === 200) {
-        $("sdk-key").value = "";
-        $("sdk-result").textContent = "✅ Подключение сохранено.";
-        await loadStatus(false);
-        loadDiagnostics();
-      } else {
-        $("sdk-result").textContent = failText(r);
-      }
-    } finally {
-      sdkSaving = false;
-      $("sdk-save").disabled = false;
-    }
-  }
-
-  async function saveHook() {
-    if (hookSaving) return;
-    const secret = $("hook-secret").value.trim();
-    if (!secret) {
-      $("hook-result").textContent = "Введите секрет вебхука (whsec_…).";
-      return;
-    }
-    hookSaving = true;
-    $("hook-save").disabled = true;
-    $("hook-result").textContent = "Сохраняю…";
-    try {
-      const r = await rpc("PUT", "/integration", { secret }, 20000);
-      if (r.status === 200) {
-        $("hook-secret").value = "";
-        $("hook-result").textContent = "✅ Секрет сохранён. Нажмите «Отправить тест» в панели Mikan.";
-        await loadStatus(false);
-        loadDiagnostics();
-      } else {
-        $("hook-result").textContent = failText(r);
-      }
-    } finally {
-      hookSaving = false;
-      $("hook-save").disabled = false;
-    }
-  }
-
-  $("sdk-save").onclick = saveSDK;
-  $("hook-save").onclick = saveHook;
-  for (const id of ["sdk-base", "sdk-key"]) {
-    $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); saveSDK(); } });
-  }
-  $("hook-secret").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); saveHook(); } });
-
-  $("hook-copy").onclick = () => copyText($("hook-url").value, $("hook-url"), "Адрес скопирован");
-
   // Diagnostics controls
   $("diag-refresh").onclick = loadDiagnostics;
-  $("dlq-clear").onclick = () => ask($("dlq-clear"), "Удалить все события из очереди сбоев?", async () => {
-    if (clearingDLQ) return;
-    clearingDLQ = true;
-    $("dlq-clear").disabled = true;
-    try {
-      const r = await rpc("POST", "/dlq/clear", {}, 15000);
-      if (r.status === 200 && r.body && typeof r.body === "object") renderDiagnostics(r.body);
-      else showError(failText(r));
-    } finally {
-      clearingDLQ = false;
-      $("dlq-clear").disabled = false;
-    }
-  }, "Очистить");
 
   // Backup Export / Import
   let lastExport = "";
@@ -534,10 +434,10 @@
       $("export-text").value = lastExport;
       $("export-text").hidden = false;
       $("export-copy").hidden = false;
-      // Mikan renders addon UI inside <iframe sandbox="allow-scripts"> without allow-downloads;
-      // keep direct download available outside opaque sandboxed iframes.
-      $("export-download").hidden = window.origin === "null";
-      if (window.origin === "null") {
+      // Mikan v3 bridge provides native sandbox-safe download; fallback to Blob anchor outside opaque sandbox.
+      const canDownload = K.hasBridgeCap("download") || window.origin !== "null";
+      $("export-download").hidden = !canDownload;
+      if (!canDownload) {
         $("export-state").textContent = "Готово. Песочница панели Mikan не даёт браузеру скачивать файлы напрямую — используйте «Отправить .json в Telegram» или «Скопировать».";
       }
     } finally {
@@ -549,7 +449,7 @@
     if (sendingBackup) return;
     const chat = Number(draftSettings?.test_chat || 0);
     if (!chat) {
-      $("export-state").textContent = "Укажите свой Telegram ID в блоке «Тестовые сообщения» (подвкладка «API и вебхуки»).";
+      $("export-state").textContent = "Укажите свой Telegram ID в блоке «Тестовые сообщения» (подвкладка «Статус и права»).";
       return;
     }
     sendingBackup = true;
@@ -569,10 +469,18 @@
       $("export-tg").disabled = false;
     }
   };
-  $("export-download").onclick = () => {
+  $("export-download").onclick = async () => {
+    const filename = "mikan-tg-bot-settings-" + new Date().toISOString().slice(0, 10) + ".json";
+    if (K.hasBridgeCap("download")) {
+      const ok = await K.bridgeDownload(filename, lastExport, "application/json");
+      if (ok) {
+        toast("Файл сохранён");
+        return;
+      }
+    }
     const blob = new Blob([lastExport], { type: "application/json" });
     const url = URL.createObjectURL(blob);
-    const a = el("a", { href: url, download: "mikan-tg-bot-settings.json", style: "display:none" });
+    const a = el("a", { href: url, download: filename, style: "display:none" });
     document.body.append(a);
     a.click();
     a.remove();

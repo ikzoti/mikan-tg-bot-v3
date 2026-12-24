@@ -2,6 +2,7 @@ package tgbot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"strconv"
@@ -105,6 +106,13 @@ func (b *Bot) extraDevice(ctx context.Context, w *words, chat int64, u db.User, 
 	return strings.Join(lines, "\n"), kb
 }
 
+func confirmPendingNotice(lang string) string {
+	if lang == "en" {
+		return "⏳ Please confirm the action using the panel button sent in this chat."
+	}
+	return "⏳ Подтвердите действие кнопкой панели, отправленной в этот чат."
+}
+
 func balancePaidText(w *words, amount int64, currency, done string) string {
 	if w == &en {
 		return fmt.Sprintf("✅ Balance payment received (%s) — %s.", html.EscapeString(w.price(amount, currency)), html.EscapeString(done))
@@ -119,6 +127,9 @@ func (b *Bot) deviceInvoice(ctx context.Context, w *words, chat, userID int64, c
 		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
 	p, err := b.d.Backend.Shop().DeviceInvoice(ctx, billing.DeviceRequest{TgID: chat, UserID: userID, Provider: provider})
+	if errors.Is(err, ErrConfirmationPending) {
+		return html.EscapeString(confirmPendingNotice(b.lang(ctx))), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "s"}}}}
+	}
 	if err != nil {
 		msg := w.payError(err)
 		if msg == w.notForSale {

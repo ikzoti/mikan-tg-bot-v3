@@ -19,8 +19,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
       - name: Go vet & race tests
         run: go vet ./... && go test -race ./...
-      - name: Node SDK & UI security tests
-        run: npm ci --ignore-scripts && npm test
+      - name: UI security & CSP tests
+        run: node --test service/ui_security.test.js
+      - name: Verify mikan.addon.json, self-check & UI bundle hash
+        run: |
+          jq -e '.manifest == 3 and (.ref | length > 0) and (.engines["addon-api"] | length > 0)' mikan.addon.json > /dev/null
+          go run ./cmd/mikan-tg-bot --mikan-self-check | jq -e '.ref == "ikzoti/mikan-tg-bot-v3" and .addon_api == ">=3.0 <4"' > /dev/null
+          want="$(go run ./tools/sign -bundle)"
+          got="$(jq -r '.contributes.ui.bundle' mikan.addon.json)"
+          echo "bundle expected=$want manifest=$got"
+          test "$want" = "$got"

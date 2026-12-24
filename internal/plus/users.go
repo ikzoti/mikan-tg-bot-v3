@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"mikanbot/internal/v3"
 )
 
 type Sub struct {
@@ -29,31 +31,29 @@ func (s Sub) Works() bool {
 	return s.State == "active" || s.State == "expiring" || s.State == "limited"
 }
 
-var ErrNoUsersAll = errors.New("the addon has no permission users:all")
+var ErrNoUsersAll = errors.New("the addon has no permission users:read (all)")
 
 type Users struct {
-	base, token string
-	hc          *http.Client
-	log         *slog.Logger
+	client *v3.Client
+	log    *slog.Logger
 
 	mu      sync.Mutex
 	byTg    map[int64][]Sub
 	at      time.Time
 	err     error
 	reading chan struct{}
-	linked  func(context.Context, int64) ([]int64, error)
 	wake    chan struct{}
 }
 
-func NewUsers(base, token string, log *slog.Logger) *Users {
-	return &Users{base: strings.TrimRight(base, "/"), token: token, hc: &http.Client{Timeout: 20 * time.Second}, log: log, wake: make(chan struct{}, 1)}
+// NewUsers creates a v3 Users client backed by GET /api/v1/users and GET /api/v1/tariffs.
+func NewUsers(client *v3.Client, log *slog.Logger) *Users {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Users{client: client, log: log, wake: make(chan struct{}, 1)}
 }
 
-func NewSDKUsers(client *http.Client, log *slog.Logger, linked func(context.Context, int64) ([]int64, error)) *Users {
-	return &Users{base: "http://sdk", hc: client, log: log, linked: linked, wake: make(chan struct{}, 1)}
-}
-
-// Wake triggers an immediate background refresh (e.g. right after SDK credentials are saved).
+// Wake triggers an immediate background refresh (e.g. after grant.changed).
 func (u *Users) Wake() {
 	if u.wake == nil {
 		return
@@ -64,122 +64,237 @@ func (u *Users) Wake() {
 	}
 }
 
-func (u *Users) get(ctx context.Context, path string, q url.Values, out any) error {
-	ref := u.base + path
-	if len(q) > 0 {
-		ref += "?" + q.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
-	if err != nil {
-		return err
-	}
-	if u.token != "" {
-		req.Header.Set("Authorization", "Bearer "+u.token)
-	}
-	resp, err := u.hc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return json.Unmarshal(b, out)
-	case http.StatusForbidden:
-		if u.linked != nil {
-			return errors.New("SDK не разрешил чтение подписчиков")
-		}
-		return ErrNoUsersAll
-	case http.StatusNotFound:
-		return ErrNotFound
-	}
-	return fmt.Errorf("users: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+type rawUser struct {
+	ID         int64   `json:"id"`
+	Name       *string `json:"name"`
+	State      string  `json:"state"`
+	Status     string  `json:"status"`
+	TariffID   *int64  `json:"tariff_id"`
+	TariffName string  `json:"tariff_name"`
+	Tariff     string  `json:"tariff"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	Telegram   *struct {
+		ID       *int64  `json:"id"`
+		Name     *string `json:"name"`
+		Username *string `json:"username"`
+	} `json:"telegram"`
+	TgID       *int64 `json:"tg_id"`
+	TelegramID *int64 `json:"telegram_id"`
 }
 
-type usersPage struct {
-	Users []Sub  `json:"users"`
-	Next  *int64 `json:"next"`
+func (r rawUser) toSub(tariffByID map[int64]string) Sub {
+	state := r.State
+	if state == "" {
+		state = r.Status
+	}
+	if state == "off" {
+		state = "disabled"
+	}
+	var tg *int64
+	if r.Telegram != nil && r.Telegram.ID != nil {
+		tg = r.Telegram.ID
+	}
+	if tg == nil {
+		tg = r.TgID
+	}
+	if tg == nil {
+		tg = r.TelegramID
+	}
+	name := ""
+	if r.Name != nil {
+		name = *r.Name
+	}
+	tname := r.TariffName
+	if tname == "" {
+		tname = r.Tariff
+	}
+	if tname == "" && r.TariffID != nil && tariffByID != nil {
+		tname = tariffByID[*r.TariffID]
+	}
+	return Sub{
+		ID:         r.ID,
+		Name:       name,
+		State:      state,
+		TariffID:   r.TariffID,
+		TariffName: tname,
+		ExpiresAt:  r.ExpiresAt,
+		TgID:       tg,
+	}
+}
+
+func (u *Users) tariffMap(ctx context.Context) (map[int64]string, []string, error) {
+	if u.client == nil {
+		return nil, nil, ErrNoUsersAll
+	}
+	var raw json.RawMessage
+	if err := u.client.DoJSON(ctx, http.MethodGet, "/api/v1/tariffs", nil, &raw, v3.RequestOptions{}); err != nil {
+		return nil, nil, err
+	}
+	var items []struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		var wrapped struct {
+			Items []struct {
+				ID   int64  `json:"id"`
+				Name string `json:"name"`
+			} `json:"items"`
+			Tariffs []struct {
+				ID   int64  `json:"id"`
+				Name string `json:"name"`
+			} `json:"tariffs"`
+		}
+		if err2 := json.Unmarshal(raw, &wrapped); err2 != nil {
+			return nil, nil, err
+		}
+		items = wrapped.Items
+		if len(items) == 0 {
+			items = wrapped.Tariffs
+		}
+	}
+	byID := make(map[int64]string, len(items))
+	var names []string
+	for _, it := range items {
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			continue
+		}
+		byID[it.ID] = name
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return byID, names, nil
 }
 
 func (u *Users) All(ctx context.Context) ([]Sub, error) {
+	if u.client == nil {
+		return nil, ErrNoUsersAll
+	}
+	tmap, _, _ := u.tariffMap(ctx)
 	var out []Sub
-	after := int64(0)
-	for range 10000 {
-		q := url.Values{"limit": {"50"}}
-		if after > 0 {
-			q.Set("after", strconv.FormatInt(after, 10))
+	cursor := ""
+	for range 1000 {
+		q := url.Values{"limit": {"500"}}
+		if cursor != "" {
+			q.Set("cursor", cursor)
 		}
-		var p usersPage
-		if err := u.get(ctx, "/users", q, &p); err != nil {
+		var raw json.RawMessage
+		err := u.client.DoJSON(ctx, http.MethodGet, "/api/v1/users?"+q.Encode(), nil, &raw, v3.RequestOptions{})
+		if err != nil {
+			if v3.IsHTTPStatus(err, http.StatusForbidden) {
+				return nil, ErrNoUsersAll
+			}
 			return nil, err
 		}
-		out = append(out, p.Users...)
-		if p.Next == nil {
+		var page struct {
+			Items      []rawUser `json:"items"`
+			Users      []rawUser `json:"users"`
+			NextCursor string    `json:"next_cursor"`
+			Next       any       `json:"next"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			// Fallback if panel returns a plain JSON array.
+			var arr []rawUser
+			if err2 := json.Unmarshal(raw, &arr); err2 != nil {
+				return nil, fmt.Errorf("users decode: %w", err)
+			}
+			for _, ru := range arr {
+				out = append(out, ru.toSub(tmap))
+			}
 			return out, nil
 		}
-		after = *p.Next
+		list := page.Items
+		if len(list) == 0 {
+			list = page.Users
+		}
+		for _, ru := range list {
+			out = append(out, ru.toSub(tmap))
+		}
+		next := page.NextCursor
+		if next == "" && page.Next != nil {
+			switch v := page.Next.(type) {
+			case string:
+				next = v
+			case float64:
+				next = strconv.FormatInt(int64(v), 10)
+			}
+		}
+		if next == "" || next == cursor {
+			return out, nil
+		}
+		cursor = next
 	}
 	return out, errors.New("users: pagination did not terminate")
 }
 
 func (u *Users) OfTg(ctx context.Context, tg int64) ([]Sub, error) {
-	if u.linked != nil {
-		ids, err := u.linked(ctx, tg)
-		if err != nil {
-			return nil, err
+	if tg <= 0 {
+		return nil, nil
+	}
+	byTg, at, _ := u.Snapshot()
+	if !at.IsZero() {
+		return slices.Clone(byTg[tg]), nil
+	}
+	if u.client == nil {
+		return nil, ErrNoUsersAll
+	}
+	tmap, _, _ := u.tariffMap(ctx)
+	var raw json.RawMessage
+	q := url.Values{"q": {strconv.FormatInt(tg, 10)}, "limit": {"100"}}
+	err := u.client.DoJSON(ctx, http.MethodGet, "/api/v1/users?"+q.Encode(), nil, &raw, v3.RequestOptions{})
+	if err != nil {
+		if v3.IsHTTPStatus(err, http.StatusForbidden) {
+			return nil, ErrNoUsersAll
 		}
-		var out []Sub
-		for _, id := range ids {
-			s, err := u.One(ctx, id)
-			if errors.Is(err, ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if s.TgID != nil && *s.TgID == tg {
-				out = append(out, s)
-			}
+		return nil, err
+	}
+	var page struct {
+		Items []rawUser `json:"items"`
+		Users []rawUser `json:"users"`
+	}
+	var list []rawUser
+	if json.Unmarshal(raw, &page) == nil {
+		list = page.Items
+		if len(list) == 0 {
+			list = page.Users
 		}
-		return out, nil
+	} else {
+		_ = json.Unmarshal(raw, &list)
 	}
 	var out []Sub
-	after := int64(0)
-	for range 50 {
-		q := url.Values{"q": {strconv.FormatInt(tg, 10)}, "limit": {"100"}}
-		if after > 0 {
-			q.Set("after", strconv.FormatInt(after, 10))
+	for _, ru := range list {
+		s := ru.toSub(tmap)
+		if s.TgID != nil && *s.TgID == tg {
+			out = append(out, s)
 		}
-		var p usersPage
-		if err := u.get(ctx, "/users", q, &p); err != nil {
-			return nil, err
-		}
-		for _, s := range p.Users {
-			if s.TgID != nil && *s.TgID == tg {
-				out = append(out, s)
-			}
-		}
-		if p.Next == nil {
-			break
-		}
-		after = *p.Next
 	}
 	return out, nil
 }
 
 func (u *Users) TariffNames(ctx context.Context) ([]string, error) {
-	var names []string
-	err := u.get(ctx, "/tariffs", nil, &names)
+	_, names, err := u.tariffMap(ctx)
 	return names, err
 }
 
 func (u *Users) One(ctx context.Context, id int64) (Sub, error) {
-	var s Sub
-	err := u.get(ctx, "/users/"+strconv.FormatInt(id, 10), nil, &s)
-	return s, err
+	if u.client == nil {
+		return Sub{}, ErrNoUsersAll
+	}
+	var ru rawUser
+	err := u.client.DoJSON(ctx, http.MethodGet, "/api/v1/users/"+strconv.FormatInt(id, 10), nil, &ru, v3.RequestOptions{})
+	if err != nil {
+		if v3.IsHTTPStatus(err, http.StatusNotFound) {
+			return Sub{}, ErrNotFound
+		}
+		if v3.IsHTTPStatus(err, http.StatusForbidden) {
+			return Sub{}, ErrNoUsersAll
+		}
+		return Sub{}, err
+	}
+	tmap, _, _ := u.tariffMap(ctx)
+	return ru.toSub(tmap), nil
 }
 
 func (u *Users) Refresh(ctx context.Context) error {
@@ -283,16 +398,4 @@ func Has(subs []Sub) bool {
 		}
 	}
 	return false
-}
-
-type Self struct {
-	ID          string   `json:"id"`
-	Version     string   `json:"version"`
-	Permissions []string `json:"permissions"`
-}
-
-func (u *Users) Self(ctx context.Context) (Self, error) {
-	var s Self
-	err := u.get(ctx, "/self", nil, &s)
-	return s, err
 }

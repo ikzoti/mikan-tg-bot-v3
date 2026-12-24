@@ -1,11 +1,11 @@
-// pagedemo runs the 5-tab settings UI locally inside a Mikan iframe harness on
-// http://127.0.0.1:28480/ with realistic mock data for visual testing.
+// pagedemo runs the 5-tab settings UI locally inside a Mikan v3 MessageChannel
+// iframe harness on http://127.0.0.1:28480/ with realistic mock data for visual testing.
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,19 +19,18 @@ import (
 	"time"
 
 	"mikanbot/internal/addon"
-	"mikanbot/internal/events"
 	"mikanbot/internal/guard"
-	"mikanbot/internal/integration"
 	"mikanbot/internal/plus"
 	"mikanbot/internal/plus/plustest"
 	"mikanbot/internal/tgbot"
+	"mikanbot/internal/v3"
 )
 
 const harnessHTML = `<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>Mikan Admin — Demo Harness (mikan-tg-bot)</title>
+<title>Mikan v3 Admin — Demo Harness (mikan-tg-bot)</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; font-family: system-ui, sans-serif; background: radial-gradient(circle at 20% 0%, #1d1636 0%, #07060f 65%); color: #f1effa; min-height: 100vh; }
@@ -42,27 +41,55 @@ const harnessHTML = `<!doctype html>
 </head>
 <body>
 <div class="bar">
-  <b>Mikan Panel · Демо-стенд аддона mikan-tg-bot</b>
-  <span>Режим песочницы sandbox="allow-scripts"</span>
+  <b>Mikan v3 Panel · Демо-стенд аддона mikan-tg-bot</b>
+  <span>MessageChannel bridge · sandbox="allow-scripts"</span>
 </div>
 <iframe id="frame" sandbox="allow-scripts" src="/ui/index.html"></iframe>
 <script>
-window.addEventListener("message", async (ev) => {
-  const frame = document.getElementById("frame");
-  if (!frame || ev.source !== frame.contentWindow) return;
-  const m = ev.data;
-  if (!m || m.type !== "rpc") return;
+const frame = document.getElementById("frame");
+async function handleRpc(msg, reply) {
+  let method = msg.method || "";
+  let path = msg.path || "";
+  let body = msg.body !== undefined ? msg.body : msg.params;
+  if (method === "http" && msg.params && typeof msg.params === "object") {
+    method = msg.params.method || "";
+    path = msg.params.path || "";
+    body = msg.params.body;
+  } else if (!path && method.includes(" ")) {
+    const idx = method.indexOf(" ");
+    path = method.slice(idx + 1).trim();
+    method = method.slice(0, idx).trim();
+  }
   try {
-    const res = await fetch("/v2/ui/rpc", {
+    const res = await fetch("/rpc", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ method: m.method, path: m.path, body: m.body }),
+      body: JSON.stringify({ method, path, body }),
     });
-    const body = await res.json().catch(() => null);
-    ev.source.postMessage({ type: "rpc-result", id: m.id, status: res.status, body }, "*");
+    const out = await res.json().catch(() => null);
+    if (res.ok) {
+      reply({ type: "rpc.result", id: msg.id, ok: true, result: out });
+    } else {
+      reply({ type: "rpc.result", id: msg.id, ok: true, result: { __rpc_error: true, status: res.status, ...(out || {}) } });
+    }
   } catch (e) {
-    ev.source.postMessage({ type: "rpc-result", id: m.id, status: 502, body: { code: "network", message: e.message } }, "*");
+    reply({ type: "rpc.result", id: msg.id, ok: false, error: { code: "network", retry: true, status: 502 } });
   }
+}
+frame.addEventListener("load", () => {
+  const ch = new MessageChannel();
+  ch.port1.onmessage = (ev) => {
+    const m = ev.data;
+    if (m && m.type === "rpc") handleRpc(m, (r) => ch.port1.postMessage(r));
+    if (m && m.type === "download") ch.port1.postMessage({ type: "download.result", id: m.id, ok: true, accepted: true });
+    if (m && m.type === "copy") ch.port1.postMessage({ type: "copy.result", id: m.id, ok: true, accepted: true });
+  };
+  frame.contentWindow.postMessage({ type: "init", bridge: 3, page: "settings", lang: "ru", caps: ["rpc", "resize", "toast", "copy", "download"], theme: { scheme: "dark", tokens: {} } }, "*", [ch.port2]);
+});
+window.addEventListener("message", (ev) => {
+  if (!frame || ev.source !== frame.contentWindow) return;
+  const m = ev.data;
+  if (m && m.type === "rpc") handleRpc(m, (r) => ev.source.postMessage(r, "*"));
 });
 </script>
 </body>
@@ -70,18 +97,59 @@ window.addEventListener("message", async (ev) => {
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:28480", "listen address")
-	fresh := flag.Bool("fresh", false, "start with empty KV and unconfigured SDK/webhooks/holder")
+	fresh := flag.Bool("fresh", false, "start with empty KV and unconfigured holder")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	kv, kvSrv := plustest.NewKV("p")
+	kv, kvSrv := plustest.NewKV("mat_demo")
 	defer kvSrv.Close()
 
 	mux := http.NewServeMux()
-	mux.Handle("/panel/v2/kv", kv)
-	mux.Handle("/panel/v2/kv/", kv)
-	mux.HandleFunc("/panel/v2/users", func(w http.ResponseWriter, _ *http.Request) {
-		var subs []plus.Sub
+	mux.Handle("/api/v1/addon/kv", kv)
+	mux.Handle("/api/v1/addon/kv/", kv)
+	mux.HandleFunc("/api/v1/addon/session", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token": "mat_demo", "expires_in": 900, "addon_api": "3.0",
+			"addon": map[string]any{"iid": "i_demo", "ref": v3.DefaultRef, "version": "3.0.0-demo", "epoch": 1},
+			"grant": map[string]any{
+				"rev": 1, "state": "active",
+				"scopes": []map[string]any{
+					{"scope": "bot:holder"},
+					{"scope": "bot:notices"},
+					{"scope": "bot:chats"},
+					{"scope": "alerts:send"},
+					{"scope": "accounts:read", "objects": "subject"},
+					{"scope": "accounts:act", "objects": "subject"},
+					{"scope": "users:read", "objects": "all", "fields": []string{"pii"}},
+					{"scope": "catalog:read"},
+					{"scope": "service:read"},
+					{"scope": "events.nodes:read"},
+					{"scope": "events.payments:read", "objects": "all", "fields": []string{"pii"}},
+					{"scope": "events.users:read", "objects": "all", "fields": []string{"pii"}},
+				},
+			},
+			"ui_bundle": map[string]any{"have": true},
+		})
+	})
+	mux.HandleFunc("/api/v1/bot/chats", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{
+				{"id": -1001999888777, "type": "supergroup", "title": "Операции Shine VPN", "thread_id": 12},
+			},
+		})
+	})
+	mux.HandleFunc("/api/v1/tariffs", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{
+				{"id": 1, "name": "Пробный"},
+				{"id": 2, "name": "Standard"},
+				{"id": 3, "name": "Pro"},
+				{"id": 4, "name": "Family"},
+			},
+		})
+	})
+	mux.HandleFunc("/api/v1/users", func(w http.ResponseWriter, _ *http.Request) {
+		var items []map[string]any
 		tariffs := []string{"Пробный", "Standard", "Pro", "Family"}
 		for i := int64(1); i <= 48; i++ {
 			tg := 1000 + i
@@ -90,17 +158,29 @@ func main() {
 				state = "expired"
 			}
 			exp := time.Now().Add(time.Duration(i) * 24 * time.Hour)
-			subs = append(subs, plus.Sub{ID: i, Name: fmt.Sprintf("sub-%d", i), State: state, TariffName: tariffs[i%int64(len(tariffs))], ExpiresAt: &exp, TgID: &tg})
+			tid := (i % int64(len(tariffs))) + 1
+			items = append(items, map[string]any{
+				"id":         i,
+				"name":       fmt.Sprintf("sub-%d", i),
+				"state":      state,
+				"tariff_id":  tid,
+				"expires_at": exp,
+				"telegram":   map[string]any{"id": tg},
+			})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"users": subs, "next": nil})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 	})
 	panelSrv := httptest.NewServer(mux)
 	defer panelSrv.Close()
-	base := panelSrv.URL + "/panel/v2"
 
-	kvc := plus.NewKV(base, "p", nil)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	v3Client := v3.NewClient(v3.Config{APIURL: panelSrv.URL, BootstrapRaw: "mab_demo", Version: "3.0.0-demo"})
+	_, _ = v3Client.Handshake(ctx)
+	_, _ = v3Client.RefreshChats(ctx)
+
+	kvc := plus.NewKVWithClient(v3Client)
 
 	set := plus.NewStore(kvc, log)
 	set.Check(tgbot.CheckTexts)
@@ -144,40 +224,30 @@ func main() {
 		}
 	}
 
-	users := plus.NewUsers(base, "p", log)
+	users := plus.NewUsers(v3Client, log)
 	if !*fresh {
 		_ = users.Refresh(ctx)
 	}
 	jobs := plus.NewBroadcasts(kvc)
 
-	diag := &demoDiag{
-		dlq: []integration.DeadEvent{
-			{Key: "00000000000000000105", Event: events.Event{ID: 105, Type: "node.down"}, Attempts: 8, LastErr: "telegram 502: bad gateway", FailedAt: time.Now().Add(-12 * time.Minute).Unix()},
-		},
-		recent: []integration.LogEntry{
-			{ID: 106, Type: "payment.paid", Status: "delivered", At: time.Now().Add(-2 * time.Minute).Unix(), Attempts: 1},
-			{ID: 105, Type: "node.down", Status: "dlq", At: time.Now().Add(-12 * time.Minute).Unix(), Attempts: 8, Error: "telegram 502: bad gateway"},
-			{ID: 104, Type: "webhook.test", Status: "test", At: time.Now().Add(-30 * time.Minute).Unix()},
-		},
-	}
+	evDiag := addon.NewEventDiag()
+	evDiag.Record(105, "event", "node.down", errors.New("demo transient error"))
+	evDiag.Record(106, "bot.notice", "payment.paid", nil)
 
-	const tok = "demotoken"
-	addonHandler := addon.Handler(addon.Deps{
-		ID:          "mikan-tg-bot",
-		Token:       tok,
-		Version:     "1.0.0-demo",
-		WebhookURL:  "http://127.0.0.1:18495/webhooks/mikan",
-		Set:         set,
-		Log:         log,
-		Texts:       tgbot.TextEntries,
-		Menu:        menu,
-		Auto:        auto,
-		Chats:       chats,
-		Users:       users,
-		Jobs:        jobs,
-		Vars:        tgbot.Vars,
-		Stats:       stats,
-		WebhookDiag: diag,
+	addonHandler := addon.DemoHandler(addon.Deps{
+		V3:        v3Client,
+		EventDiag: evDiag,
+		Version:   "3.0.0-demo",
+		Set:       set,
+		Log:       log,
+		Texts:     tgbot.TextEntries,
+		Menu:      menu,
+		Auto:      auto,
+		Chats:     chats,
+		Users:     users,
+		Jobs:      jobs,
+		Vars:      tgbot.Vars,
+		Stats:     stats,
 		GuardMetrics: func() guard.Metrics {
 			return guard.Metrics{DroppedNonPrivate: 3, RateLimited: 14, LinkThrottled: 2, FreshThrottled: 4}
 		},
@@ -191,7 +261,8 @@ func main() {
 		PanelNotify: func(context.Context) map[string]bool {
 			return map[string]bool{"expire_3d": true, "expire_1d": true, "expired": false, "traffic_90": true, "traffic_100": true}
 		},
-		Bot: &demoBot{ctx: ctx, jobs: jobs, chats: chats, users: users, log: log, holder: !*fresh},
+		Brand: func(context.Context) string { return "Shine VPN" },
+		Bot:   &demoBot{ctx: ctx, jobs: jobs, chats: chats, users: users, log: log, holder: !*fresh},
 	})
 
 	outer := http.NewServeMux()
@@ -201,17 +272,7 @@ func main() {
 			_, _ = io.WriteString(w, harnessHTML)
 			return
 		}
-		// Inject demo token so the local harness works directly in any browser.
-		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		req := r.Clone(r.Context())
-		req.Body = io.NopCloser(bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+tok)
-		addonHandler.ServeHTTP(w, req)
+		addonHandler.ServeHTTP(w, r)
 	})
 
 	srv := &http.Server{
@@ -230,46 +291,6 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Error("pagedemo failed", "err", err)
 	}
-}
-
-type demoDiag struct {
-	mu     sync.Mutex
-	dlq    []integration.DeadEvent
-	recent []integration.LogEntry
-}
-
-func (d *demoDiag) Diagnostics(context.Context) integration.DiagnosticsView {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return integration.DiagnosticsView{
-		QueueCount:     0,
-		DLQ:            slices.Clone(d.dlq),
-		Recent:         slices.Clone(d.recent),
-		LastReceivedAt: time.Now().Add(-2 * time.Minute).Unix(),
-		LastTestAt:     time.Now().Add(-30 * time.Minute).Unix(),
-	}
-}
-
-func (d *demoDiag) RetryDLQ(_ context.Context, key string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.dlq = slices.DeleteFunc(d.dlq, func(x integration.DeadEvent) bool { return x.Key == key })
-	d.recent = append([]integration.LogEntry{{ID: 105, Type: "node.down", Status: "delivered", At: time.Now().Unix(), Attempts: 1}}, d.recent...)
-	return nil
-}
-
-func (d *demoDiag) DeleteDLQ(_ context.Context, key string) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.dlq = slices.DeleteFunc(d.dlq, func(x integration.DeadEvent) bool { return x.Key == key })
-	return nil
-}
-
-func (d *demoDiag) ClearDLQ(context.Context) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.dlq = nil
-	return nil
 }
 
 type demoBot struct {

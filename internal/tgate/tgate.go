@@ -36,8 +36,9 @@ type Client struct {
 	callTimeout time.Duration
 	// plus: what dresses a call's body (plus.go), and who hears of a dressed body
 	// Telegram refused.
-	decorate func(method string, body []byte) ([]byte, bool)
-	refused  func(method string, err error)
+	decorate            func(method string, body []byte) ([]byte, bool)
+	refused             func(method string, err error)
+	suppressButtonStyle bool // v3.0 Bot API proxy allows icon_custom_emoji_id, denies button "style"
 	// plus: bounded URL -> Telegram file_id cache, negative failure cache, singleflight, and SSRF-safe media fetcher (media_upload.go).
 	mediaMu     sync.Mutex
 	mediaIDs    map[string]string
@@ -92,8 +93,18 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 	}
 	// plus: the look (icons, colours, custom emoji) goes on what is sent; a body Telegram
 	// refuses with it goes again as it was, so a wrong icon never costs a message.
+	if c.suppressButtonStyle {
+		if stripped, ok := stripButtonStyle(body); ok {
+			body = stripped
+		}
+	}
 	if c.decorate != nil {
 		if dressed, ok := c.decorate(method, body); ok {
+			if c.suppressButtonStyle {
+				if stripped, ok2 := stripButtonStyle(dressed); ok2 {
+					dressed = stripped
+				}
+			}
 			err := send(dressed)
 			if !Refused(err) {
 				return err
@@ -307,11 +318,26 @@ type CallbackQuery struct {
 	Data    string   `json:"data"`
 }
 
+// MikanLinkResult is attached by Mikan v3 when the panel intercepts /start <code>
+// or a subscription URL message and completes/refuses linking on the bot's behalf.
+type MikanLinkResult struct {
+	Result string `json:"result"` // linked | already | expired | invalid | limit | asked
+	User   int64  `json:"user,omitempty"`
+}
+
+// MikanMeta is panel-added metadata on private updates in Mikan Addon Protocol v3.
+type MikanMeta struct {
+	Account     string           `json:"account"`
+	Interaction string           `json:"interaction"`
+	Link        *MikanLinkResult `json:"link,omitempty"`
+}
+
 type Update struct {
 	UpdateID         int64             `json:"update_id"`
 	Message          *Message          `json:"message"`
 	CallbackQuery    *CallbackQuery    `json:"callback_query"`
 	PreCheckoutQuery *PreCheckoutQuery `json:"pre_checkout_query"`
+	Mikan            *MikanMeta        `json:"mikan,omitempty"`
 	Raw              json.RawMessage   `json:"-"`
 }
 
@@ -421,6 +447,28 @@ var plainHTMLTagRe = regexp.MustCompile(`</?[a-zA-Z][^<>]*>`)
 // refuses, sent again without formatting rather than not at all.
 func PlainText(s string) string {
 	return html.UnescapeString(plainHTMLTagRe.ReplaceAllString(s, ""))
+}
+
+// SendToGranted posts an HTML message to a staff chat granted via bot:chats,
+// optionally targeting a forum topic via message_thread_id.
+func (c *Client) SendToGranted(ctx context.Context, chat, threadID int64, text string, kb *Keyboard, silent bool) (Message, error) {
+	var m Message
+	in := htmlText(chat, text)
+	if threadID > 0 {
+		in["message_thread_id"] = threadID
+	}
+	if silent {
+		in["disable_notification"] = true
+	}
+	if kb != nil {
+		in["reply_markup"] = kb
+	}
+	err := c.call(ctx, "sendMessage", in, &m)
+	if unparsable(err) {
+		asPlain(in, text)
+		err = c.call(ctx, "sendMessage", in, &m)
+	}
+	return m, err
 }
 
 // SendTo is Send for a Telegram channel target: its numeric chat id or @username.

@@ -39,6 +39,7 @@ type MenuButton struct {
 	Row    bool   `json:"row" doc:"В одном ряду с предыдущей"`
 	URL    string `json:"url,omitempty" doc:"Для action=url: https:// или tg://"`
 	Text   string `json:"text,omitempty" doc:"Для action=page: текст страницы"`
+	Icon   string `json:"icon,omitempty" doc:"Telegram custom emoji ID для иконки кнопки"`
 }
 
 // Texts the admin writes. Variables: {name} {brand} {until} {days} {used} {left} {limit}

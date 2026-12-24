@@ -72,6 +72,7 @@ var Doings = []Doing{
 	{Key: "buy_device", Name: "Докупить устройство", Hint: "если тариф позволяет докупку устройств", Sub: true},
 	{Key: "subs", Name: "Мои подписки", Hint: "переключение, если их несколько", Sub: true},
 	{Key: "buy", Name: "Купить подписку", Hint: "покупка новой подписки"},
+	{Key: "balance", Name: "Баланс", Hint: "баланс, история и пополнение (если включён в панели)"},
 	{Key: "trial", Name: "Пробный период", Hint: "показывается, пока доступен"},
 	{Key: "free", Name: "Бесплатный тариф", Hint: "если включён в панели"},
 	{Key: "support", Name: "Поддержка", Hint: "ссылка поддержки из панели"},
@@ -308,13 +309,30 @@ func ValidActionURL(pattern string) bool {
 	return ActionURL(pattern, "https://sub.example/token", 1) != ""
 }
 
-// ActionURL preserves a standalone subscription URL and escapes nested links safely.
+func isMikanPlaceholder(s string) bool {
+	if !strings.HasPrefix(s, "{{mikan:") || !strings.HasSuffix(s, "}}") {
+		return false
+	}
+	inner := s[len("{{mikan:") : len(s)-2]
+	return inner != "" && !strings.ContainsAny(inner, " \r\n\t{}")
+}
+
+// ActionURL preserves a standalone subscription URL or Mikan v3 placeholder and escapes nested links safely.
 func ActionURL(pattern, link string, chat int64) string {
-	if strings.Contains(pattern, "{link}") && (link == "" || !tgate.SafeURL(link)) {
+	pattern = strings.TrimSpace(pattern)
+	if isMikanPlaceholder(pattern) {
+		return pattern
+	}
+	linkPlaceholder := isMikanPlaceholder(link)
+	if strings.Contains(pattern, "{link}") && (link == "" || (!tgate.SafeURL(link) && !linkPlaceholder)) {
 		return ""
 	}
 	if pattern == "{link}" {
 		return link
+	}
+	if strings.Contains(pattern, "{link}") && linkPlaceholder {
+		// Cannot wrap a panel-substituted placeholder inside an arbitrary external URL.
+		return ""
 	}
 	base, tail, found := strings.Cut(pattern, "://")
 	if !found {

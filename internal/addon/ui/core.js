@@ -12,17 +12,117 @@ window.K = (() => {
 
   let seq = 0;
   const waiting = new Map();
-  window.addEventListener("message", (ev) => {
-    if (ev.source !== window.parent) return;
-    const m = ev.data;
-    if (!m || m.type !== "rpc-result" || !waiting.has(m.id)) return;
+  let bridgePort = null;
+  let bridgeCaps = new Set();
+  const pendingSends = [];
+  let fallbackFlushTimer = null;
+
+  function handleRpcMessage(m) {
+    if (!m || typeof m !== "object") return;
+    if (m.type === "update") return;
+    if (!waiting.has(m.id)) return;
+    if (m.type && m.type !== "rpc.result" && m.type !== "download.result" && m.type !== "copy.result" && m.type !== "rpc-result" && m.type !== "rpc_result" && m.type !== "response") return;
     const { resolve, timer } = waiting.get(m.id);
     clearTimeout(timer);
     waiting.delete(m.id);
-    resolve({ status: m.status, body: m.body });
+    // Support both Mikan v3 bridge responses ({type: "rpc.result", ok, result, error}) and structured ({status, body}).
+    if (typeof m.status === "number") {
+      resolve({ status: m.status, body: m.body !== undefined ? m.body : (m.result !== undefined ? m.result : m.error) });
+      return;
+    }
+    if (m.ok === true) {
+      const res = m.result !== undefined ? m.result : (m.body !== undefined ? m.body : m);
+      if (res && typeof res === "object" && res.__rpc_error === true) {
+        resolve({ status: res.status || 400, body: { code: res.code || "error", message: res.message || "", field: res.field || "" } });
+        return;
+      }
+      resolve({ status: 200, body: res });
+      return;
+    }
+    const errObj = m.error || m.body || { code: "error", message: "Ошибка RPC" };
+    resolve({ status: errObj.status || 500, body: errObj });
+  }
+
+  function flushPending(usePort) {
+    if (fallbackFlushTimer) {
+      clearTimeout(fallbackFlushTimer);
+      fallbackFlushTimer = null;
+    }
+    while (pendingSends.length > 0) {
+      const item = pendingSends.shift();
+      if (usePort && bridgePort) {
+        bridgePort.postMessage(item.bridge);
+      } else {
+        window.parent.postMessage(item.fallback, "*");
+      }
+    }
+  }
+
+  function postBridge(bridgeMsg, fallbackMsg) {
+    if (bridgePort) {
+      bridgePort.postMessage(bridgeMsg);
+      return;
+    }
+    pendingSends.push({ bridge: bridgeMsg, fallback: fallbackMsg || bridgeMsg });
+    if (!fallbackFlushTimer) {
+      fallbackFlushTimer = setTimeout(() => flushPending(false), 350);
+    }
+  }
+
+  let lastHeight = 0;
+  function notifyHeight() {
+    if (!bridgePort || !document.documentElement) return;
+    const h = Math.max(1, Math.min(10000, Math.ceil(document.documentElement.scrollHeight || 0)));
+    if (h > 0 && Math.abs(h - lastHeight) >= 4) {
+      lastHeight = h;
+      try { bridgePort.postMessage({ type: "resize", height: h }); } catch {}
+    }
+  }
+
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window.parent) return;
+    // Mikan v3 iframe bridge delivers a dedicated MessagePort on init.
+    if (ev.ports && ev.ports.length > 0 && !bridgePort) {
+      bridgePort = ev.ports[0];
+      if (ev.data && Array.isArray(ev.data.caps)) {
+        bridgeCaps = new Set(ev.data.caps);
+      }
+      bridgePort.onmessage = (pev) => handleRpcMessage(pev.data);
+      if (typeof bridgePort.start === "function") bridgePort.start();
+      flushPending(true);
+      notifyHeight();
+      if (typeof ResizeObserver === "function" && document.body) {
+        try {
+          new ResizeObserver(notifyHeight).observe(document.body);
+        } catch {}
+      }
+    }
+    handleRpcMessage(ev.data);
   });
 
-  function rpc(method, path, body, wait = 45000, tries = 1) {
+  function hasBridge() { return !!bridgePort; }
+  function hasBridgeCap(cap) { return !!bridgePort && (bridgeCaps.size === 0 || bridgeCaps.has(cap)); }
+
+  function bridgeDownload(name, text, mime = "application/json") {
+    if (!hasBridgeCap("download")) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const id = ++seq;
+      const timer = setTimeout(() => { waiting.delete(id); resolve(false); }, 15000);
+      waiting.set(id, {
+        resolve: (r) => resolve(r.status === 200 && r.body && r.body.accepted !== false),
+        timer,
+      });
+      try {
+        bridgePort.postMessage({ type: "download", id, name, mime, text });
+      } catch {
+        clearTimeout(timer);
+        waiting.delete(id);
+        resolve(false);
+      }
+    });
+  }
+
+  function rpc(method, path, body, wait = 15000, tries = 1) {
     return new Promise((resolve) => {
       let done = false;
       const ids = [];
@@ -37,11 +137,16 @@ window.K = (() => {
         resolve(r);
       };
       const ask = (left) => {
-        const id = "c" + ++seq;
+        const id = ++seq;
         ids.push(id);
-        const timer = setTimeout(() => (left > 1 ? ask(left - 1) : finish({ status: 0, body: { code: "timeout" } })), wait);
+        const deadline = Math.min(15000, Math.max(300, Math.trunc(wait) || 15000));
+        const timer = setTimeout(() => (left > 1 ? ask(left - 1) : finish({ status: 0, body: { code: "timeout" } })), Math.max(wait, deadline) + 1000);
         waiting.set(id, { resolve: finish, timer });
-        window.parent.postMessage({ type: "rpc", id, method, path, body }, "*");
+        const params = { method, path };
+        if (body !== undefined) params.body = body;
+        const bridgeMsg = { type: "rpc", id, method: "http", params, deadline_ms: deadline };
+        const fallbackMsg = { type: "rpc", id, method: "http", params, deadline_ms: deadline };
+        postBridge(bridgeMsg, fallbackMsg);
       };
       ask(tries);
     });
@@ -104,6 +209,27 @@ window.K = (() => {
   }
 
   async function copyText(text, fallbackInput, okMsg = "Скопировано") {
+    if (hasBridgeCap("copy") && text.length > 0 && text.length <= 20000) {
+      const ok = await new Promise((resolve) => {
+        const id = ++seq;
+        const timer = setTimeout(() => { waiting.delete(id); resolve(false); }, 10000);
+        waiting.set(id, {
+          resolve: (r) => resolve(r.status === 200 && r.body && r.body.accepted !== false),
+          timer,
+        });
+        try {
+          bridgePort.postMessage({ type: "copy", id, text });
+        } catch {
+          clearTimeout(timer);
+          waiting.delete(id);
+          resolve(false);
+        }
+      });
+      if (ok) {
+        toast(okMsg);
+        return true;
+      }
+    }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -179,11 +305,11 @@ window.K = (() => {
     };
     s = s.replace(/\\([*_~`|[\]\\])/g, (_, ch) => hold(ch));
     s = s.replace(/`([^`\n]+)`/g, (_, inner) => hold(`<code>${fillVarsHTML(inner, sampleVars)}</code>`));
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|tg:\/\/[^\s)]+)\)/g, (_, label, href) => {
-      const em = href.match(/^tg:\/\/emoji\?id=([0-9]{5,25})$/);
-      if (em) {
-        return hold(`<span class="tg-custom-emoji" title="TG Premium эмодзи ${em[1]}">${fillVarsHTML(label, sampleVars)}</span>`);
-      }
+    // Support both standard Telegram/Mikan ![👍](tg://emoji?id=...) and [👍](tg://emoji?id=...) custom emoji syntax.
+    s = s.replace(/!?\[([^\]]+)\]\(tg:\/\/emoji\?id=([0-9]{5,25})\)/g, (_, label, id) =>
+      hold(`<span class="tg-custom-emoji" title="TG Premium эмодзи ${id}">${fillVarsHTML(label, sampleVars)}</span>`));
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|tg:\/\/[^\s)]+)\)/g, (full, label, href) => {
+      if (/^tg:\/\/emoji\b/i.test(href)) return full;
       const safeLabel = formatPlain(label);
       return hold(`<a href="${href}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`);
     });
@@ -542,7 +668,7 @@ window.K = (() => {
             placeLabelMany();
             label.classList.toggle("invalid", !b.label.trim());
             to.classList.toggle("invalid", b.do === "screen" && !b.to);
-            url.classList.toggle("invalid", b.do === "url" && b.url !== "{link}" && !/^(https|tg):\/\/\S+$/.test(b.url || ""));
+            url.classList.toggle("invalid", b.do === "url" && b.url !== "{link}" && !/^\{\{mikan:[a-z0-9_:-]+\}\}$/i.test(b.url || "") && !/^(https|tg):\/\/\S+$/.test(b.url || ""));
             updateCondLabel();
             if (notify) changed();
           };
@@ -789,7 +915,7 @@ window.K = (() => {
   }
 
   return {
-    $, clone, newID, el, rpc, failText, ago, fmtTime, showError, toast, copyText, ask,
+    $, clone, newID, el, rpc, hasBridge, hasBridgeCap, bridgeDownload, failText, ago, fmtTime, showError, toast, copyText, ask,
     STYLE_NAMES, MEDIA_NAMES, EMOJI_ID_RE,
     renderMarkdown, bindApp, tariffChips, emojiInput, markdownToolbar,
     attachment, mediaEditor, rowsEditor, tgPreview, setLivePreview, messageEditor, statsText,

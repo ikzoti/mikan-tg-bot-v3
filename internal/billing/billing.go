@@ -71,15 +71,20 @@ var ErrTooManySubs = errors.New("too_many_subs")
 
 var ErrTooMany = errors.New("too_many_invoices")
 
+var ErrBalanceLow = errors.New("balance_low")
+
+var ErrBalanceOff = errors.New("balance_off")
+
 // Available says which providers can take a payment right now: selling on, Stars with
-// the bot running, and the adapters that are on, set up and running.
+// the bot running, balance, and the adapters that are on, set up and running.
 type Available struct {
-	Stars bool
+	Stars   bool
+	Balance bool
 	// Addons are the adapters that take rubles now, by id.
 	Addons []string
 }
 
-func (a Available) Any() bool { return a.Stars || a.Rub() }
+func (a Available) Any() bool { return a.Stars || a.Balance || a.Rub() }
 
 // Rub: some provider takes rubles.
 func (a Available) Rub() bool { return len(a.Addons) > 0 }
@@ -87,6 +92,9 @@ func (a Available) Rub() bool { return len(a.Addons) > 0 }
 func (a Available) has(provider string) bool {
 	if provider == Stars {
 		return a.Stars
+	}
+	if provider == Balance {
+		return a.Balance
 	}
 	id := AddonID(provider)
 	return id != "" && slices.Contains(a.Addons, id)
@@ -302,6 +310,7 @@ type DeviceRequest struct {
 type PackageOffer struct {
 	Package db.TrafficPackage
 	Pool    string // the pool's name; "" for the main traffic
+	Summary string // optional panel-rendered summary (Mikan v3 api.Offer.Summary)
 	Stars   int64  // 0: not for Stars
 	Rub     int64  // kopecks; 0: not for rubles
 }

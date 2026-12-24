@@ -1,10 +1,17 @@
 package plus
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"mikanbot/internal/v3"
 )
 
 func TestMenuNormalizeTrimsExpiredAndStarterIsValid(t *testing.T) {
@@ -79,5 +86,81 @@ func TestSettingsScreenMediaNormalizeAndValidate(t *testing.T) {
 	s.ScreenMedia["sub"] = Media{Kind: "photo", Source: "javascript:alert(1)"}
 	if err := s.Valid(); err == nil {
 		t.Fatal("expected invalid URL in screen_media to fail validation")
+	}
+}
+
+func TestKVv3PreconditionFailedAndCursorPagination(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/addon/kv/k1":
+			if r.URL.Query().Get("if_absent") == "1" {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = w.Write([]byte(`{"status":412,"detail":"kv_version_mismatch"}`))
+				return
+			}
+			w.Header().Set("ETag", `"2"`)
+			_, _ = w.Write([]byte(`{"version":2}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/addon/kv":
+			if r.URL.Query().Get("cursor") == "" {
+				_, _ = w.Write([]byte(`{"items":[{"key":"p:1"},{"key":"p:2"}],"next_cursor":"p:2"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"key":"p:3"}],"next_cursor":""}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	kv := NewKV(srv.URL+"/api/v1/addon", "mat_test", srv.Client())
+	if _, err := kv.Put(context.Background(), "k1", []byte("v"), -1, 0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict on 412, got %v", err)
+	}
+	ver, err := kv.Put(context.Background(), "k1", []byte("v"), 0, 0)
+	if err != nil || ver != 2 {
+		t.Fatalf("put ver=%d err=%v", ver, err)
+	}
+	keys, err := kv.Keys(context.Background(), "p:")
+	if err != nil || len(keys) != 3 || keys[2] != "p:3" {
+		t.Fatalf("keys=%v err=%v", keys, err)
+	}
+}
+
+func TestUsersV3ListAndForbidden(t *testing.T) {
+	forbid := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/addon/session":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "mat_u", "expires_in": 900, "addon_api": "3.0",
+				"ui_bundle": map[string]any{"have": true},
+			})
+		case "/api/v1/tariffs":
+			_, _ = w.Write([]byte(`{"items":[{"id":5,"name":"Aurora"}]}`))
+		case "/api/v1/users":
+			if forbid {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"status":403,"detail":"scope_denied"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"id":42,"name":"Alice","state":"active","tariff_id":5,"telegram":{"id":1001}},{"id":43,"name":null,"state":"off","tariff_id":5,"telegram":{"id":1002}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cli := v3.NewClient(v3.Config{APIURL: srv.URL, BootstrapRaw: "mab_u"})
+	if _, err := cli.Handshake(context.Background()); err != nil {
+		t.Fatalf("Handshake: %v", err)
+	}
+	u := NewUsers(cli, slog.New(slog.DiscardHandler))
+	all, err := u.All(context.Background())
+	if err != nil || len(all) != 2 || all[0].TariffName != "Aurora" || all[0].TgID == nil || *all[0].TgID != 1001 || all[1].State != "disabled" || all[1].TgID == nil || *all[1].TgID != 1002 {
+		t.Fatalf("All=%+v err=%v", all, err)
+	}
+	forbid = true
+	if _, err := u.All(context.Background()); !errors.Is(err, ErrNoUsersAll) {
+		t.Fatalf("expected ErrNoUsersAll, got %v", err)
 	}
 }

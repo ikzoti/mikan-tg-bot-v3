@@ -23,7 +23,7 @@ import (
 // 0.4.4 carry them for the built-in providers those adapters replaced. The longest,
 // py:<19 digits>.<4 digits>:a-<32>, is 62 bytes: Telegram takes 64.
 
-var providerCodes = map[string]string{"s": billing.Stars, "y": billing.AddonPrefix + "yookassa", "c": billing.AddonPrefix + "cryptobot"}
+var providerCodes = map[string]string{"s": billing.Stars, "b": billing.Balance, "y": billing.AddonPrefix + "yookassa", "c": billing.AddonPrefix + "cryptobot"}
 
 // addonCode is an adapter's code on a pay button.
 func addonCode(id string) string {
@@ -243,6 +243,9 @@ func (b *Bot) shopInvoice(ctx context.Context, lang string, w *words, chat, user
 		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
 	p, err := shop.Invoice(ctx, billing.InvoiceRequest{TgID: chat, UserID: userID, TariffID: id, TermDays: days, Provider: provider})
+	if errors.Is(err, ErrConfirmationPending) {
+		return html.EscapeString(confirmPendingNotice(lang)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "m"}}}}
+	}
 	if err != nil {
 		return html.EscapeString(w.payError(err)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
@@ -278,6 +281,10 @@ func (w *words) payError(err error) string {
 		return fmt.Sprintf(w.linkLimit, tgate.MaxLinks)
 	case errors.Is(err, billing.ErrNotYours):
 		return w.noSub
+	case errors.Is(err, billing.ErrBalanceLow):
+		return w.balanceLow
+	case errors.Is(err, billing.ErrBalanceOff):
+		return w.balanceOff
 	}
 	return w.payUnavailable
 }
@@ -436,6 +443,8 @@ func (b *Bot) trialInvoice(ctx context.Context, w *words, chat int64, code strin
 	}
 	p, err := shop.TrialInvoice(ctx, chat, provider)
 	switch {
+	case errors.Is(err, ErrConfirmationPending):
+		return html.EscapeString(confirmPendingNotice(b.lang(ctx))), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "m"}}}}
 	case errors.Is(err, billing.ErrTrialUsed):
 		return html.EscapeString(w.trialUsed), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "m"}}}}
 	case errors.Is(err, billing.ErrTrialOff):

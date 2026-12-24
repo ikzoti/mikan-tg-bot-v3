@@ -57,6 +57,12 @@ type words struct {
 
 	// One more device.
 	buyDevice, deviceTitle, deviceNow, deviceKeep, deviceUntil, deviceLeft, payDevice, deviceGone, paidDevice string
+
+	// Balance and top-up (Mikan v3).
+	payBalance, balanceLow, balanceOff, balanceBtn, balanceTitle, balanceHint          string
+	topupButton, topupTitle, topupAmountAsk, topupFromTo, topupFrom, topupTo           string
+	topupPay, topupShot, topupSent, topupCancelled, topupBad, topupMany, topupNone     string
+	topupFirst, topupPhotoUsed, opTopup, opSpend, opRefund, opAdjust                   string
 }
 
 var ru = words{
@@ -169,6 +175,32 @@ var ru = words{
 	refundedPackage: "↩️ Платёж за пакет «%s» возвращён. Трафик пакета снят с подписки «%s».",
 	refundedDevice:  "↩️ Платёж за устройство возвращён. Подписка «%s»: устройств %d.",
 	refundedGone:    "↩️ Платёж за «%s» возвращён.",
+
+	payBalance:     "💰 С баланса — %s",
+	balanceLow:     "На балансе недостаточно средств. Пополните баланс и попробуйте ещё раз.",
+	balanceOff:     "Баланс сейчас отключён.",
+	balanceBtn:     "💰 Баланс",
+	balanceTitle:   "💰 Баланс: %s",
+	balanceHint:    "С баланса можно оплачивать подписку, пакеты трафика и дополнительные устройства.",
+	topupButton:    "➕ Пополнить баланс",
+	topupTitle:     "Пополнение баланса",
+	topupAmountAsk: "Выберите сумму или напишите её сообщением:",
+	topupFromTo:    "От %s до %s.",
+	topupFrom:      "Не меньше %s.",
+	topupTo:        "Не больше %s.",
+	topupPay:       "Переведите %s",
+	topupShot:      "После перевода пришлите сюда скриншот чека — администратор проверит и зачислит сумму.",
+	topupSent:      "✅ Заявка на пополнение %s отправлена. Как только администратор подтвердит перевод, деньги появятся на балансе.",
+	topupCancelled: "Пополнение отменено.",
+	topupBad:       "Некорректная сумма. Проверьте ограничения и попробуйте ещё раз.",
+	topupMany:      "Слишком много заявок на пополнение подряд. Попробуйте позже.",
+	topupNone:      "Заявка на пополнение не найдена или уже закрыта.",
+	topupFirst:     "Сначала нажмите «Пополнить баланс» и укажите сумму.",
+	topupPhotoUsed: "Этот скриншот уже использовался. Пришлите другой.",
+	opTopup:        "пополнение",
+	opSpend:        "оплата",
+	opRefund:       "возврат",
+	opAdjust:       "корректировка",
 }
 
 var en = words{
@@ -281,6 +313,32 @@ var en = words{
 	refundedPackage: "↩️ The payment for package “%s” is refunded. Its traffic is taken off subscription “%s”.",
 	refundedDevice:  "↩️ The payment for a device is refunded. Subscription “%s”: %d devices.",
 	refundedGone:    "↩️ The payment for “%s” is refunded.",
+
+	payBalance:     "💰 From balance — %s",
+	balanceLow:     "Not enough funds on your balance. Top up and try again.",
+	balanceOff:     "Balance is currently disabled.",
+	balanceBtn:     "💰 Balance",
+	balanceTitle:   "💰 Balance: %s",
+	balanceHint:    "You can use your balance to pay for plans, traffic packages, and extra devices.",
+	topupButton:    "➕ Top up balance",
+	topupTitle:     "Balance top-up",
+	topupAmountAsk: "Pick an amount or send it as a message:",
+	topupFromTo:    "From %s to %s.",
+	topupFrom:      "At least %s.",
+	topupTo:        "At most %s.",
+	topupPay:       "Transfer %s",
+	topupShot:      "Send a screenshot of the transfer here — the admin will review and credit your balance.",
+	topupSent:      "✅ Top-up request for %s submitted. Funds will be credited once confirmed by the admin.",
+	topupCancelled: "Top-up cancelled.",
+	topupBad:       "Invalid amount. Check the limits and try again.",
+	topupMany:      "Too many top-up requests in a row. Please try again later.",
+	topupNone:      "Top-up request not found or already closed.",
+	topupFirst:     "Tap “Top up balance” and specify the amount first.",
+	topupPhotoUsed: "This screenshot was already used. Send a different one.",
+	opTopup:        "top-up",
+	opSpend:        "payment",
+	opRefund:       "refund",
+	opAdjust:       "adjustment",
 }
 
 func wordsFor(lang string) *words {

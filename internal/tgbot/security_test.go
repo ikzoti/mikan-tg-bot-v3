@@ -21,6 +21,7 @@ import (
 	"mikanbot/internal/plus"
 	"mikanbot/internal/plus/plustest"
 	"mikanbot/internal/tgate"
+	"mikanbot/internal/v3"
 )
 
 type stubShop struct {
@@ -180,20 +181,32 @@ func TestBroadcastTariffFilterAndInstantCancel(t *testing.T) {
 
 	_, kvSrv := plustest.NewKV("tok")
 	defer kvSrv.Close()
-	kv := plus.NewKV(kvSrv.URL+"/panel/v2", "tok", nil)
+	kv := plus.NewKV(kvSrv.URL+"/api/v1/addon", "tok", nil)
 
-	// Fake users endpoint returning Pro and Basic subscribers.
+	// Fake v3 API returning Pro and Basic subscribers.
 	userSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var subs []plus.Sub
-		for i := int64(1); i <= 40; i++ {
-			tg := 1000 + i
-			tariff := "Basic"
-			if i%2 == 0 {
-				tariff = "Pro"
+		switch r.URL.Path {
+		case "/api/v1/addon/session":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "mat_tok", "expires_in": 900, "addon_api": "3.0",
+				"ui_bundle": map[string]any{"have": true},
+			})
+		case "/api/v1/tariffs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{}})
+		case "/api/v1/users":
+			var subs []plus.Sub
+			for i := int64(1); i <= 40; i++ {
+				tg := 1000 + i
+				tariff := "Basic"
+				if i%2 == 0 {
+					tariff = "Pro"
+				}
+				subs = append(subs, plus.Sub{ID: i, Name: "u", State: "active", TariffName: tariff, TgID: &tg})
 			}
-			subs = append(subs, plus.Sub{ID: i, Name: "u", State: "active", TariffName: tariff, TgID: &tg})
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": subs})
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"users": subs, "next": nil})
 	}))
 	defer userSrv.Close()
 
@@ -212,7 +225,11 @@ func TestBroadcastTariffFilterAndInstantCancel(t *testing.T) {
 
 	chats := plus.NewChats(kv, log, time.Now)
 	_ = chats.Load(ctx)
-	users := plus.NewUsers(userSrv.URL, "tok", log)
+	v3Cli := v3.NewClient(v3.Config{APIURL: userSrv.URL, BootstrapRaw: "mab_test"})
+	if _, err := v3Cli.Handshake(ctx); err != nil {
+		t.Fatal(err)
+	}
+	users := plus.NewUsers(v3Cli, log)
 	if err := users.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}

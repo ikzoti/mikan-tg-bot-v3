@@ -53,14 +53,7 @@
   <main class="content">
     <div id="error" class="banner bad" hidden></div>
     <div id="holder-banner" class="banner warn" hidden>
-      <b>Бот сейчас у другого аддона.</b> В разделе «Аддоны» панели Mikan нажмите у этого аддона <b>«Отдать бота»</b> — после этого бот начнёт отвечать в Telegram и отправлять уведомления.
-    </div>
-    <div id="setup-banner" class="banner warn banner-row" hidden>
-      <div>
-        <b>Подключите бота к API панели</b>
-        <p>Укажите адрес API (<code>/api/v1</code>) и API-ключ во вкладке «Подключение», чтобы бот заработал.</p>
-      </div>
-      <button type="button" class="btn small primary" id="goto-settings">Настроить</button>
+      <b>Бот сейчас у другого аддона.</b> В разделе «Аддоны» панели Mikan передайте бота этой установке — после этого бот начнёт отвечать в Telegram и отправлять уведомления.
     </div>
     <div id="refused-banner" class="banner warn" hidden></div>
     <div id="media-error-banner" class="banner warn" hidden></div>
@@ -139,7 +132,7 @@
         <div class="subtabs" role="tablist" aria-label="Типы уведомлений">
           <button type="button" class="subtab active" data-subtab="builtins">Системные</button>
           <button type="button" class="subtab" data-subtab="rules">Автоцепочки</button>
-          <button type="button" class="subtab" data-subtab="hooks">Вебхуки</button>
+          <button type="button" class="subtab" data-subtab="hooks">События</button>
         </div>
         <span class="muted small">Редактирование сразу видно в превью справа</span>
       </div>
@@ -167,11 +160,11 @@
 
       <div class="subpanel" data-subpanel="hooks" hidden>
         <div id="hooks-warn" class="banner warn" hidden>
-          Секрет входящего вебхука ещё не задан — сохраните <code>whsec_…</code> во вкладке «Подключение».
+          Права чтения событий (<code>events.*:read</code>) не выданы этой установке — выдайте их в карточке аддона в панели Mikan, чтобы получать реакции на события.
         </div>
         <div class="card">
-          <h2>Реакции на события вебхуков Mikan</h2>
-          <p class="hint">Уведомления подписчику или в чат администратора (<code>node.down</code>, <code>node.up</code>, <code>payment.refunded</code>). При сбое бот автоматически повторит доставку.</p>
+          <h2>Реакции на события Mikan v3</h2>
+          <p class="hint">События приходят напрямую из панели без настройки вебхуков и секретов. Можно отправлять подписчику, в алерты админа (<code>alerts:send</code>) или в выданный чат (<code>bot:chats</code>).</p>
           <div id="hooks-list" class="cards gap-top"></div>
         </div>
       </div>
@@ -289,6 +282,9 @@
             <label class="switch"><input autocomplete="off" type="checkbox" id="look-on" disabled><span>Включено</span></label>
           </div>
           <label class="switch gap-top-sm"><input autocomplete="off" type="checkbox" id="look-strip" disabled><span>Убирать обычный эмодзи в начале кнопки, если задана кастомная иконка</span></label>
+          <div id="v3-look-note" class="banner info small gap-top-sm">
+            <b>Mikan 3.0:</b> кастомные эмодзи в тексте (<code>&lt;tg-emoji&gt;</code>) и иконки кнопок (<code>icon_custom_emoji_id</code>) работают полностью. Цвета кнопок (<code>style</code>) сохраняются в настройках и бэкапе, но временно пропускаются прокси Bot API 3.0 до поддержки в протоколе.
+          </div>
 
           <h3 class="gap-top">Замена эмодзи в текстах</h3>
           <div id="emoji-map" class="gap-top-sm"></div>
@@ -320,7 +316,7 @@
     <section class="tab-panel" data-panel="settings" hidden>
       <div class="subtab-bar">
         <div class="subtabs" role="tablist" aria-label="Настройки подключения">
-          <button type="button" class="subtab active" data-subtab="connect">API и вебхуки</button>
+          <button type="button" class="subtab active" data-subtab="connect">Статус и права</button>
           <button type="button" class="subtab" data-subtab="guard">Защита и диагностика</button>
           <button type="button" class="subtab" data-subtab="backup">Бэкап (JSON)</button>
         </div>
@@ -330,59 +326,28 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>Подключение к API панели</h2>
-              <p class="hint">Создайте API-ключ с полным доступом в «Настройки → Безопасность → API» панели Mikan.</p>
+              <h2>Подключение Mikan v3</h2>
+              <p class="hint">Аддон авторизуется автоматически через короткоживущую сессию v3 — API-ключи и секреты вебхуков больше не нужны.</p>
             </div>
-            <span id="sdk-pill" class="pill">—</span>
+            <span id="v3-pill" class="pill">—</span>
           </div>
-          <div id="sdk-form" class="stack gap-top">
-            <div class="grid-2">
-              <div class="field">
-                <label for="sdk-base">Адрес API (до /api/v1)</label>
-                <input id="sdk-base" type="url" autocomplete="off" spellcheck="false" placeholder="https://panel.example/…/api/v1">
-              </div>
-              <div class="field">
-                <label for="sdk-key">API-ключ</label>
-                <input id="sdk-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="mk_…">
-              </div>
-            </div>
-            <div class="row between wrap">
-              <span id="sdk-result" class="muted small"></span>
-              <button type="button" id="sdk-save" class="btn primary small">Сохранить подключение</button>
-            </div>
+          <div id="v3-meta" class="muted small gap-top-sm"></div>
+          <div class="field gap-top">
+            <label>Выданные права (грант установки)</label>
+            <div id="v3-scopes" class="chip-group"></div>
           </div>
-        </div>
-
-        <div class="card gap-top">
-          <div class="card-head">
-            <div>
-              <h2>Приём вебхуков</h2>
-              <p class="hint">Добавьте этот адрес в «Настройки → Безопасность → Вебхуки» (разрешите локальные назначения) и сохраните секрет.</p>
-            </div>
-            <span id="hook-pill" class="pill">—</span>
+          <div class="field gap-top">
+            <label>Выданные чаты для уведомлений (<code>bot:chats</code>)</label>
+            <div id="v3-chats" class="stack gap-top-sm"></div>
           </div>
-          <div id="hook-form" class="stack gap-top">
-            <div class="field">
-              <label for="hook-url">Адрес получателя</label>
-              <div class="row">
-                <input autocomplete="off" id="hook-url" type="text" readonly spellcheck="false">
-                <button type="button" class="btn small" id="hook-copy">Копировать</button>
-              </div>
-            </div>
-            <div class="field narrow-input">
-              <label for="hook-secret">Секрет вебхука</label>
-              <input id="hook-secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="whsec_…">
-            </div>
-            <div class="row between wrap">
-              <span id="hook-result" class="muted small"></span>
-              <button type="button" id="hook-save" class="btn primary small">Сохранить секрет</button>
-            </div>
+          <div class="banner info small gap-top">
+            Домены для кнопок-ссылок (<code>link_hosts</code>) и загрузки медиа (<code>media_egress_hosts</code>) задаются и одобряются в стандартной форме настроек этого аддона в панели Mikan.
           </div>
         </div>
 
         <div class="card gap-top">
           <h2>Тестовые сообщения</h2>
-          <p class="hint">Укажите свой Telegram ID, чтобы проверять сообщения кнопкой «Отправить себе».</p>
+          <p class="hint">Укажите свой Telegram ID, чтобы проверять сообщения кнопкой «Отправить себе» и отправлять бэкап в Telegram.</p>
           <div class="field narrow-input gap-top-sm">
             <label for="test-chat">Ваш Telegram ID</label>
             <input autocomplete="off" id="test-chat" type="text" inputmode="numeric" spellcheck="false" placeholder="например, 123456789" disabled>
@@ -395,8 +360,8 @@
         <div class="card">
           <div class="row between wrap">
             <div>
-              <h2>Защита от флуда и перебора ссылок</h2>
-              <p class="hint">Бот отвечает только в личных чатах и ограничивает спам и перебор ссылок привязки.</p>
+              <h2>Защита от флуда</h2>
+              <p class="hint">Бот отвечает только в личных чатах и ограничивает спам нажатиями и сообщениями.</p>
             </div>
             <label class="switch"><input autocomplete="off" type="checkbox" id="guard-enabled" disabled><span>Включена</span></label>
           </div>
@@ -427,19 +392,12 @@
         <div class="card gap-top">
           <div class="row between wrap">
             <div>
-              <h2>Диагностика и очередь событий</h2>
-              <p class="hint">Статистика защиты, не доставленные события и журнал последних вебхуков.</p>
+              <h2>Диагностика и поток событий v3</h2>
+              <p class="hint">Статистика защиты и журнал последних <code>bot.notice</code> и событий из очереди панели.</p>
             </div>
             <button type="button" class="btn small" id="diag-refresh">Обновить</button>
           </div>
           <div id="diag-stats" class="diag-grid gap-top"></div>
-          <div class="gap-top">
-            <div class="row between wrap">
-              <h3>Очередь сбоев</h3>
-              <button type="button" class="btn small danger" id="dlq-clear" hidden>Очистить сбои</button>
-            </div>
-            <div id="diag-dlq" class="gap-top-sm"></div>
-          </div>
           <div class="gap-top">
             <h3>Последние события</h3>
             <div id="diag-recent" class="gap-top-sm"></div>
@@ -450,7 +408,7 @@
       <div class="subpanel" data-subpanel="backup" hidden>
         <div class="card">
           <h2>Бэкап и перенос настроек</h2>
-          <p class="hint">Выгрузка включает меню, библиотеку эмодзи, оформление, тексты, уведомления и защиту. API-ключ и секрет вебхука хранятся отдельно.</p>
+          <p class="hint">Выгрузка включает меню, библиотеку эмодзи, оформление, тексты, уведомления и защиту.</p>
           <div class="row wrap gap-top">
             <button type="button" class="btn small" id="export-btn">Выгрузить JSON</button>
             <button type="button" class="btn small primary" id="export-tg">Отправить .json в Telegram</button>

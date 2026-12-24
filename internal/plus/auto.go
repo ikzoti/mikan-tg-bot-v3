@@ -126,6 +126,10 @@ func DefaultAuto() Auto { return Auto{Rules: []Rule{}} }
 
 func (a *Auto) Normalize() {
 	for k, h := range a.Hooks {
+		h.Target = strings.TrimSpace(h.Target)
+		if h.Target != "" && h.Target != "alert" {
+			h.Target = ""
+		}
 		h.Message.Normalize()
 		a.Hooks[k] = h
 	}
@@ -180,11 +184,11 @@ func (m *Message) Normalize() {
 
 func (a *Auto) Valid() error {
 	for typ, h := range a.Hooks {
-		if h.On && strings.HasPrefix(typ, "node.") && h.Chat == 0 {
-			return &FieldError{"hooks." + typ + ".chat", "для события узла нужен Telegram ID чата"}
+		if h.On && strings.HasPrefix(typ, "node.") && h.Chat == 0 && h.Target != "alert" {
+			return &FieldError{"hooks." + typ + ".chat", "для события узла выберите алерт админу или Telegram ID чата"}
 		}
-		if !slices.Contains(HookTypes, typ) || h.Chat < -(1<<52) || h.Chat > 1<<52 {
-			return &FieldError{"hooks", "проверьте событие и Telegram ID получателя"}
+		if !slices.Contains(HookTypes, typ) || h.Chat < -(1<<52) || h.Chat > 1<<52 || h.ThreadID < 0 || h.ThreadID > 1<<40 {
+			return &FieldError{"hooks", "проверьте событие и получателя"}
 		}
 		if h.On || h.Message.Text != "" || h.Message.Media != nil || h.Message.Photo != "" {
 			if err := h.Message.Valid("hooks."+typ, typ); err != nil {
@@ -317,14 +321,16 @@ func (m Message) Attachment() *Media {
 }
 
 type Hook struct {
-	On      bool    `json:"on"`
-	Chat    int64   `json:"chat,omitempty"`
-	Message Message `json:"message"`
+	On       bool    `json:"on"`
+	Target   string  `json:"target,omitempty"` // "" (subscriber or chat), "alert" (Mikan alerts:send)
+	Chat     int64   `json:"chat,omitempty"`
+	ThreadID int64   `json:"thread_id,omitempty"`
+	Message  Message `json:"message"`
 }
 
 var HookTypes = []string{
 	"payment.paid", "payment.refunded",
-	"user.created", "user.granted", "user.expiring", "user.expired", "user.started", "user.switched", "user.removed",
+	"user.created", "user.granted", "user.expiring", "user.expired", "user.started", "user.switched", "user.reissued", "user.removed",
 	"traffic.90", "traffic.100",
 	"trial.started", "trial.not_given",
 	"device.bound", "device.unbound",

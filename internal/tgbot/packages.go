@@ -2,6 +2,7 @@ package tgbot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"slices"
@@ -28,6 +29,13 @@ func (b *Bot) packageOffers(ctx context.Context, userID int64) []billing.Package
 	return o
 }
 
+func describePackageOffer(o billing.PackageOffer, lang string) string {
+	if o.Package.Bytes == 0 && o.Summary != "" {
+		return o.Summary
+	}
+	return billing.DescribePackage(o.Package, o.Pool, lang)
+}
+
 // trafficShop draws the screens of buying traffic for subscription u.
 func (b *Bot) trafficShop(ctx context.Context, lang string, w *words, chat int64, u db.User, cmd, arg, notice string) (string, *tgate.Keyboard) {
 	switch cmd {
@@ -45,7 +53,7 @@ func (b *Bot) trafficShop(ctx context.Context, lang string, w *words, chat int64
 	rows := [][]tgate.Button{}
 	offers := b.packageOffers(ctx, u.ID)
 	for _, o := range offers {
-		lines = append(lines, "• <b>"+html.EscapeString(o.Package.Name)+"</b> — "+html.EscapeString(billing.DescribePackage(o.Package, o.Pool, lang)))
+		lines = append(lines, "• <b>"+html.EscapeString(o.Package.Name)+"</b> — "+html.EscapeString(describePackageOffer(o, lang)))
 		price := w.cheapest(billing.Offer{Stars: o.Stars, Rub: o.Rub})
 		rows = append(rows, []tgate.Button{{Text: o.Package.Name + " · " + price, CallbackData: "xk:" + strconv.FormatInt(o.Package.ID, 10)}})
 	}
@@ -74,7 +82,7 @@ func (b *Bot) trafficPackage(ctx context.Context, lang string, w *words, userID,
 		if o.Package.ID != id {
 			continue
 		}
-		text := "<b>" + html.EscapeString(o.Package.Name) + "</b>\n" + html.EscapeString(billing.DescribePackage(o.Package, o.Pool, lang)) + "\n\n" + html.EscapeString(w.payHow)
+		text := "<b>" + html.EscapeString(o.Package.Name) + "</b>\n" + html.EscapeString(describePackageOffer(o, lang)) + "\n\n" + html.EscapeString(w.payHow)
 		return text, &tgate.Keyboard{InlineKeyboard: append(w.payButtons("xp:"+strconv.FormatInt(id, 10)+":", o.Stars, o.Rub, av, b.addonName(ctx)), back)}
 	}
 	return html.EscapeString(w.packageGone), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
@@ -88,6 +96,9 @@ func (w *words) payButtons(data string, stars, rub int64, av billing.Available, 
 	rows := [][]tgate.Button{}
 	var cryptoRows [][]tgate.Button
 	if rub > 0 {
+		if av.Balance {
+			rows = append(rows, []tgate.Button{{Text: fmt.Sprintf(w.payBalance, w.price(rub, "RUB")), CallbackData: data + "b"}})
+		}
 		ids := slices.Clone(av.Addons)
 		rank := map[string]int{"yookassa": 0, "cryptobot": 2}
 		slices.SortStableFunc(ids, func(a, b string) int {
@@ -138,6 +149,9 @@ func (b *Bot) trafficInvoice(ctx context.Context, w *words, chat, userID int64, 
 		return html.EscapeString(w.payUnavailable), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
 	p, err := shop.PackageInvoice(ctx, billing.PackageRequest{TgID: chat, UserID: userID, PackageID: id, Provider: provider})
+	if errors.Is(err, ErrConfirmationPending) {
+		return html.EscapeString(confirmPendingNotice(b.lang(ctx))), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.back, CallbackData: "s"}}}}
+	}
 	if err != nil {
 		msg := w.payError(err)
 		if msg == w.notForSale {

@@ -2,6 +2,7 @@ package tgbot
 
 import (
 	"context"
+	"strings"
 
 	"mikanbot/internal/plus"
 	"mikanbot/internal/qr"
@@ -18,6 +19,10 @@ type menuPage struct {
 func textPage(text string, kb *tgate.Keyboard) menuPage { return menuPage{text: text, kb: kb} }
 func (p menuPage) send(ctx context.Context, c *tgate.Client, chat int64) (tgate.Message, error) {
 	if p.qr != "" {
+		// Mikan v3 substitutes {{mikan:sub_qr}} / {{mikan:sub_qr:<id>}} in sendPhoto.photo.
+		if strings.HasPrefix(p.qr, "{{mikan:sub_qr") && strings.HasSuffix(p.qr, "}}") {
+			return c.SendPhoto(ctx, chat, p.qr, "", p.kb, false)
+		}
 		data, err := qr.PNG(p.qr)
 		if err != nil {
 			return tgate.Message{}, err

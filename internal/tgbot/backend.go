@@ -8,6 +8,7 @@ import (
 	"mikanbot/internal/billing"
 	"mikanbot/internal/db"
 	"mikanbot/internal/domain"
+	"mikanbot/internal/v3"
 )
 
 // The bot's screens, which run as the bot addon, see the panel through Backend: its data
@@ -161,10 +162,88 @@ var (
 	// ErrNotChannel: Backend.Member was asked about a chat that is not the bot's channel.
 	ErrNotChannel = errors.New("not_the_channel")
 	// ErrNotTalking: the Panel API refused a call about an account that is not talking to the
-	// bot now (the addon reaches only those; Remote only).
+	// bot now (no active Mikan-Interaction).
 	ErrNotTalking = errors.New("not_talking")
+	// ErrConfirmationPending: Mikan v3 returned 202 confirmation_pending and sent a
+	// panel-owned confirmation button to the subscriber.
+	ErrConfirmationPending = errors.New("confirmation_pending")
 )
 
-// The addon's backend is what the screens use. (The panel's own pieces, Local and the
-// billing service, stay in mikan.)
-var _ Backend = (*Remote)(nil)
+type tgIDCtxKey struct{}
+
+// WithTgID attaches the active subscriber Telegram ID to ctx so Shop.Offers and similar
+// context-only Backend calls can resolve the active v3 account handle.
+func WithTgID(ctx context.Context, tgID int64) context.Context {
+	if tgID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, tgIDCtxKey{}, tgID)
+}
+
+// TgIDFromContext extracts the Telegram ID attached by WithTgID.
+func TgIDFromContext(ctx context.Context) int64 {
+	v, _ := ctx.Value(tgIDCtxKey{}).(int64)
+	return v
+}
+
+// InteractionRecorder is implemented by V3Backend to store the panel's per-update
+// account handle (acc_...) and interaction token (itx_...) for /api/v1/accounts calls.
+type InteractionRecorder interface {
+	RememberInteraction(tgID int64, account, interaction string, ttl time.Duration)
+}
+
+// CampaignTagger is implemented by V3Backend to record /start c_<campaign> attributions.
+type CampaignTagger interface {
+	TagCampaign(ctx context.Context, tgID int64, campaign string) error
+}
+
+// PromoChecker is optionally implemented by V3Backend to check whether promocodes
+// are currently accepted for the active account (GET /api/v1/accounts/{account}/promocodes).
+type PromoChecker interface {
+	PromoCodes(ctx context.Context, tgID int64) bool
+}
+
+// LinkLimitProvider is optionally implemented by V3Backend to expose /api/v1/service subscriptions_max.
+type LinkLimitProvider interface {
+	SubscriptionsMax(ctx context.Context) int
+}
+
+// AccountBalance describes a subscriber's balance state in Mikan v3.
+type AccountBalance struct {
+	Enabled  bool
+	Amount   v3.Money
+	TopupMin *v3.Money
+	TopupMax *v3.Money
+}
+
+// BalanceEntry is one item in a subscriber's balance history.
+type BalanceEntry struct {
+	ID     int64
+	Kind   string // topup | spend | refund | adjust
+	Amount v3.Money
+	Note   string
+	At     time.Time
+}
+
+// TopupDraft is an open balance top-up draft in Mikan v3.
+type TopupDraft struct {
+	Topup   int64
+	Status  string
+	Amount  *v3.Money
+	Details string
+}
+
+// BalanceBackend is optionally implemented by V3Backend for subscriber balance
+// viewing, history, and manual transfer top-ups.
+type BalanceBackend interface {
+	Balance(ctx context.Context, tgID int64) (AccountBalance, error)
+	BalanceHistory(ctx context.Context, tgID int64, limit int) ([]BalanceEntry, error)
+	TopupDraft(ctx context.Context, tgID int64) (*TopupDraft, error)
+	StartTopup(ctx context.Context, tgID int64, amount *v3.Money) (TopupDraft, error)
+	SetTopupAmount(ctx context.Context, tgID, topupID int64, amount v3.Money) (TopupDraft, error)
+	CancelTopup(ctx context.Context, tgID, topupID int64) error
+	SubmitTopup(ctx context.Context, tgID, topupID, messageID int64) (TopupDraft, error)
+}
+
+// The addon's v3 backend satisfies Backend.
+var _ Backend = (*V3Backend)(nil)

@@ -1,18 +1,20 @@
 [Unit]
-Description=Mikan Telegram Subscribers Bot (Protocol 2 external addon)
+Description=Mikan Telegram Subscribers Bot (Mikan Addon Protocol v3 external runtime)
 After=network-online.target mikan.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/mikan-tg-bot
-ExecStart=/usr/bin/node /opt/mikan-tg-bot/service/main.js
-Environment=BOT_ADDON_STATE=/opt/mikan/addons/state.json
-Environment=BOT_ADDON_ID=mikan-tg-bot
-Environment=BOT_LISTEN=127.0.0.1:18495
+ExecStart=/opt/mikan-tg-bot/mikan-tg-bot
+# Generate credentials on the panel host with:
+#   mikan addon credentials <iid> --owner mikan-tg-bot
+Environment=MIKAN_API=http://127.0.0.1:8080
+Environment=MIKAN_BOT_API=http://127.0.0.1:8080
+Environment=MIKAN_BOOTSTRAP_FILE=/run/mikan/addons/mikan-tg-bot/bootstrap
+Environment=MIKAN_BOT_TOKEN_FILE=/run/mikan/addons/mikan-tg-bot/bot_token
 Environment=GOMEMLIMIT=96MiB
 Environment=GOGC=50
-Environment="NODE_OPTIONS=--max-old-space-size=48 --no-warnings"
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -23,10 +25,10 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 LockPersonality=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_INET AF_INET6
 CapabilityBoundingSet=
-MemoryMax=256M
-# Recommended for non-root installs after granting read access to /opt/mikan/addons/state.json:
+MemoryMax=128M
+# Recommended for non-root installs (matches --owner passed to `mikan addon credentials`):
 # User=mikan-tg-bot
 # Group=mikan-tg-bot
 

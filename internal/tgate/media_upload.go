@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strconv"
@@ -563,51 +564,66 @@ func mustParsePrefixes(cidrs ...string) []netip.Prefix {
 }
 
 func newSafeMediaClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			if port != "443" {
-				return nil, errors.New("non-443 media port blocked")
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, fmt.Errorf("resolve %s: %w", host, err)
-			}
-			if len(ips) == 0 {
-				return nil, fmt.Errorf("resolve %s: no addresses", host)
-			}
-			var v4, v6 []net.IP
-			for _, ip := range ips {
-				if !isPublicIP(ip.IP) {
-					return nil, errors.New("non-public media host blocked")
+	// Inside a Mikan v3 container, DNS and direct internet are disabled; HTTPS_PROXY
+	// points to Mikan's egress proxy which enforces the approved host allowlist, port 443,
+	// and private-IP blocking. Use http.ProxyFromEnvironment when configured.
+	var tr *http.Transport
+	if os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" {
+		tr = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			TLSHandshakeTimeout:   8 * time.Second,
+			ResponseHeaderTimeout: 12 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+			MaxIdleConns:          4,
+			ForceAttemptHTTP2:     true,
+		}
+	} else {
+		dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
+		tr = &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
 				}
-				if ip4 := ip.IP.To4(); ip4 != nil {
-					v4 = append(v4, ip4)
-				} else {
-					v6 = append(v6, ip.IP)
+				if port != "443" {
+					return nil, errors.New("non-443 media port blocked")
 				}
-			}
-			// Prefer IPv4 first so IPv4-only hosts do not burn the timeout on blackholed AAAA records.
-			ordered := append(v4, v6...)
-			var lastErr error
-			for _, ip := range ordered {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if err == nil {
-					return conn, nil
+				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if err != nil {
+					return nil, fmt.Errorf("resolve %s: %w", host, err)
 				}
-				lastErr = err
-			}
-			return nil, lastErr
-		},
-		TLSHandshakeTimeout:   8 * time.Second,
-		ResponseHeaderTimeout: 12 * time.Second,
-		IdleConnTimeout:       30 * time.Second,
-		MaxIdleConns:          4,
-		ForceAttemptHTTP2:     true,
+				if len(ips) == 0 {
+					return nil, fmt.Errorf("resolve %s: no addresses", host)
+				}
+				var v4, v6 []net.IP
+				for _, ip := range ips {
+					if !isPublicIP(ip.IP) {
+						return nil, errors.New("non-public media host blocked")
+					}
+					if ip4 := ip.IP.To4(); ip4 != nil {
+						v4 = append(v4, ip4)
+					} else {
+						v6 = append(v6, ip.IP)
+					}
+				}
+				// Prefer IPv4 first so IPv4-only hosts do not burn the timeout on blackholed AAAA records.
+				ordered := append(v4, v6...)
+				var lastErr error
+				for _, ip := range ordered {
+					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					if err == nil {
+						return conn, nil
+					}
+					lastErr = err
+				}
+				return nil, lastErr
+			},
+			TLSHandshakeTimeout:   8 * time.Second,
+			ResponseHeaderTimeout: 12 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+			MaxIdleConns:          4,
+			ForceAttemptHTTP2:     true,
+		}
 	}
 	return &http.Client{
 		Transport: tr,

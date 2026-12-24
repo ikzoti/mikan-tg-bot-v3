@@ -41,6 +41,7 @@ type Bot struct {
 	refused       map[string]time.Time
 	lastRefusedGC time.Time
 	gcLast        map[int64]time.Time // per-user cooldown on uncached getChatMember ("gc") checks
+	toldNotices   []int64             // deduplicates redelivered v3 bot.notice items
 	answerSem     chan struct{}       // bounds concurrent answerCallbackQuery goroutines
 
 	x *ext
@@ -106,6 +107,12 @@ func (b *Bot) Update(ctx context.Context, up tgate.Update) {
 		if !b.d.Guard.AllowInteraction(q.Message.Chat.ID) {
 			return
 		}
+		ctx = WithTgID(ctx, q.Message.Chat.ID)
+		if up.Mikan != nil {
+			if rec, ok := b.d.Backend.(InteractionRecorder); ok {
+				rec.RememberInteraction(q.Message.Chat.ID, up.Mikan.Account, up.Mikan.Interaction, 30*time.Minute)
+			}
+		}
 		b.seen(up)
 		if cmd, rest, _ := strings.Cut(q.Data, ":"); cmd == "ta" || cmd == "tx" {
 			b.onTransfer(ctx, q)
@@ -128,8 +135,14 @@ func (b *Bot) Update(ctx context.Context, up tgate.Update) {
 		if !b.d.Guard.AllowInteraction(m.Chat.ID) {
 			return
 		}
+		ctx = WithTgID(ctx, m.Chat.ID)
+		if up.Mikan != nil {
+			if rec, ok := b.d.Backend.(InteractionRecorder); ok {
+				rec.RememberInteraction(m.Chat.ID, up.Mikan.Account, up.Mikan.Interaction, 30*time.Minute)
+			}
+		}
 		b.seen(up)
-		b.onMessage(ctx, m)
+		b.onMessage(ctx, m, up.Mikan)
 	}
 }
 
@@ -144,16 +157,35 @@ func linkThrottleNotice(lang string) string {
 	return "Слишком много попыток подключения подряд. Попробуйте позже."
 }
 
-func (b *Bot) onMessage(ctx context.Context, m *tgate.Message) {
+func (b *Bot) onMessage(ctx context.Context, m *tgate.Message, mikan *tgate.MikanMeta) {
 	chat := m.Chat.ID
 	cfg := b.config(ctx)
 	w := wordsFor(cfg.Lang)
 	if cfg.CleanChat {
 		b.tidy(chat, m.MessageID)
 	}
+	if next, topupNotice, handled := b.tryTopupMessage(ctx, w, m); handled {
+		b.freshScreen(chat, next, topupNotice)
+		return
+	}
 	var notice string
 	text := strings.TrimSpace(m.Text)
 	switch {
+	case mikan != nil && mikan.Link != nil:
+		notice = b.v3LinkNotice(ctx, w, mikan.Link)
+	case strings.HasPrefix(text, "/start c_"):
+		campaign := strings.TrimSpace(strings.TrimPrefix(text, "/start "))
+		if tagger, ok := b.d.Backend.(CampaignTagger); ok && campaign != "" {
+			if err := tagger.TagCampaign(ctx, chat, campaign); err != nil {
+				b.d.Log.Warn("telegram: campaign tag failed", "campaign", campaign, "err", err)
+			}
+		}
+	case mikan != nil:
+		// Mikan v3 intercepts /start <code> and subscription URL messages on the panel side.
+		// If /start carries an unrecognized non-campaign payload without mikan.link, report invalid code.
+		if strings.HasPrefix(text, "/start ") && strings.TrimSpace(strings.TrimPrefix(text, "/start ")) != "" {
+			notice = w.linkInvalid
+		}
 	case strings.HasPrefix(text, "/start "):
 		if !b.d.Guard.AllowLinkAttempt(chat) {
 			notice = linkThrottleNotice(cfg.Lang)
@@ -168,14 +200,54 @@ func (b *Bot) onMessage(ctx context.Context, m *tgate.Message) {
 	b.freshMenu(chat, notice)
 }
 
+func (b *Bot) v3LinkNotice(ctx context.Context, w *words, res *tgate.MikanLinkResult) string {
+	subName := func() string {
+		if res.User > 0 {
+			if u, err := b.d.Backend.User(ctx, res.User); err == nil && u.Name != "" {
+				return u.Name
+			}
+		}
+		return "VPN"
+	}
+	switch res.Result {
+	case "linked":
+		return fmt.Sprintf(w.linked, subName())
+	case "already":
+		return fmt.Sprintf(w.alreadyLinked, subName())
+	case "expired":
+		return w.linkExpired
+	case "limit":
+		maxLinks := tgate.MaxLinks
+		if lp, ok := b.d.Backend.(LinkLimitProvider); ok {
+			if n := lp.SubscriptionsMax(ctx); n > 0 {
+				maxLinks = n
+			}
+		}
+		return fmt.Sprintf(w.linkLimit, maxLinks)
+	case "asked":
+		return w.transferAsked
+	case "busy":
+		return w.transferBusy
+	case "declined":
+		return w.transferDeniedNew
+	case "invalid":
+		return w.linkInvalid
+	}
+	return ""
+}
+
 func (b *Bot) freshMenu(chat int64, notice string) {
+	b.freshScreen(chat, "m", notice)
+}
+
+func (b *Bot) freshScreen(chat int64, cmd, notice string) {
 	var (
 		once sync.Once
 		page menuPage
 	)
 	b.d.Outbox.Reply(chat, "menu:"+strconv.FormatInt(chat, 10), 1, func(ctx context.Context, c *tgate.Client) error {
 		once.Do(func() {
-			page = b.screen(ctx, b.config(ctx), chat, "m", notice)
+			page = b.screen(ctx, b.config(ctx), chat, cmd, notice)
 		})
 		return b.replaceMenu(ctx, c, chat, page)
 	})

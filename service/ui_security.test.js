@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import vm from "node:vm";
 
 function loadCore() {
@@ -64,9 +64,11 @@ test("renderMarkdown escapes XSS payloads and blocks javascript: links", () => {
   assert.ok(esc.includes("*literal*"));
   assert.ok(esc.includes('<span class="var-hl">{constructor}</span>'));
 
-  // Inline Telegram Premium custom emoji syntax renders safely and rejects non-numeric IDs.
+  // Inline Telegram Premium custom emoji syntax renders safely (both ![👍](tg://emoji?id=...) and [👍](tg://emoji?id=...)) and rejects non-numeric IDs.
   const prem = K.renderMarkdown('[📱](tg://emoji?id=5399978620808638859)');
   assert.ok(prem.includes('class="tg-custom-emoji"') && prem.includes('5399978620808638859'));
+  const premBang = K.renderMarkdown('![🔥](tg://emoji?id=5397694634510037843)');
+  assert.ok(premBang.includes('class="tg-custom-emoji"') && premBang.includes('5397694634510037843') && !premBang.includes('!<span'));
   const badPrem = K.renderMarkdown('[📱](tg://emoji?id="onload=alert(1))');
   assert.ok(!badPrem.includes('class="tg-custom-emoji"'));
   assert.ok(!badPrem.includes('"onload='));
@@ -115,4 +117,59 @@ test("UI contains no HTML <form> or submit buttons (Mikan iframe sandbox omits a
 test("style.css enforces [hidden] { display: none !important } so flex/grid never leak hidden elements", () => {
   const css = readFileSync(new URL("../internal/addon/ui/style.css", import.meta.url), "utf8");
   assert.match(css, /\[hidden\]\s*\{\s*display\s*:\s*none\s*!important\s*;?\s*\}/);
+});
+
+test("fonts.css has zero data: URLs and references existing self-hosted font files (Mikan v3 CSP font-src 'self')", () => {
+  const css = readFileSync(new URL("../internal/addon/ui/fonts.css", import.meta.url), "utf8");
+  assert.ok(!/data:font\//i.test(css), "fonts.css must not inline data:font/ URLs under Mikan v3 CSP");
+  const urls = [...css.matchAll(/url\(["']?([^)"']+)["']?\)/g)].map((m) => m[1]);
+  assert.ok(urls.length >= 4, "expected self-hosted font URLs in fonts.css");
+  for (const rel of urls) {
+    assert.ok(!rel.startsWith("http") && !rel.startsWith("data:"), "font URL must be relative: " + rel);
+    const full = new URL("../internal/addon/ui/" + rel, import.meta.url);
+    assert.ok(existsSync(full), "missing font asset referenced by fonts.css: " + rel);
+  }
+});
+
+test("core.js supports Mikan v3 MessageChannel bridge RPC", async () => {
+  const code = readFileSync(new URL("../internal/addon/ui/core.js", import.meta.url), "utf8");
+  let winHandler = null;
+  const parentObj = { postMessage: () => {} };
+  const ctx = {
+    window: {
+      addEventListener: (ev, fn) => { if (ev === "message") winHandler = fn; },
+      parent: parentObj,
+    },
+    document: {
+      addEventListener: () => {},
+      getElementById: () => null,
+    },
+    URL, Map, Set, setTimeout, clearTimeout,
+  };
+  vm.runInNewContext(code, ctx);
+  const K = ctx.window.K;
+
+  // Simulate Mikan v3 host sending a MessagePort on init and replying with real rpc.result.
+  const sent = [];
+  const fakePort = {
+    onmessage: null,
+    start: () => {},
+    postMessage: (msg) => {
+      sent.push(msg);
+      if (msg.type === "rpc") {
+        fakePort.onmessage({ data: { type: "rpc.result", id: msg.id, ok: true, result: { pong: 1 } } });
+      }
+    },
+  };
+  winHandler({ source: parentObj, data: { type: "init", bridge: 3, caps: ["rpc", "download"] }, ports: [fakePort] });
+
+  const r = await K.rpc("GET", "/status");
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { pong: 1 });
+  assert.equal(sent.length, 1);
+  assert.equal(typeof sent[0].id, "number");
+  assert.equal(sent[0].method, "http");
+  assert.equal(sent[0].params.method, "GET");
+  assert.equal(sent[0].params.path, "/status");
+  assert.ok(sent[0].deadline_ms >= 300 && sent[0].deadline_ms <= 15000);
 });

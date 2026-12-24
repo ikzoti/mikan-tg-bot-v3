@@ -173,6 +173,15 @@ func inline(s string, text func(string) string, open mark) string {
 			plain.WriteString(s[i : i+n])
 			i += n
 			continue
+		case c == '!' && i+1 < len(s) && s[i+1] == '[' && open&markLink == 0:
+			if end, label, href, ok := link(s, i+1); ok {
+				if em := tgEmojiHrefRe.FindStringSubmatch(href); em != nil {
+					flush()
+					out.WriteString(`<tg-emoji emoji-id="` + em[1] + `">` + text(label) + "</tg-emoji>")
+					i = end
+					continue
+				}
+			}
 		case c == '[' && open&markLink == 0:
 			if end, label, href, ok := link(s, i); ok {
 				flush()

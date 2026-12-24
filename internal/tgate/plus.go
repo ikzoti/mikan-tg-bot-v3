@@ -11,6 +11,13 @@ import (
 
 // The bot's additions to the client (not in mikan): the look of what the bot sends.
 
+// SetSuppressButtonStyle controls whether inline button "style" (color) is stripped
+// before sending. Mikan v3.0 Bot API proxy allows icon_custom_emoji_id and <tg-emoji>,
+// while "style" is currently outside the closed 3.0 button field list.
+func (c *Client) SetSuppressButtonStyle(on bool) {
+	c.suppressButtonStyle = on
+}
+
 // Decorate sets what dresses the body of every call before it goes: dress gets the method
 // and the JSON body and gives the body to send instead, ok false to send it as it is.
 // refused hears of a dressed body Telegram turned down; the plain one went in its place.
@@ -23,10 +30,16 @@ func (c *Client) Decorate(dress func(method string, body []byte) ([]byte, bool),
 // or incompatible media attachment or caption (as opposed to custom emoji / button look).
 func IsMediaError(err error) bool {
 	var ae *APIError
-	if !errors.As(err, &ae) || ae.Code != 400 {
+	if !errors.As(err, &ae) {
 		return false
 	}
 	d := strings.ToLower(ae.Description)
+	if ae.Code == 403 && strings.Contains(d, "bot_method_denied") {
+		return true
+	}
+	if ae.Code != 400 {
+		return false
+	}
 	for _, s := range []string{
 		"wrong type of the web page content",
 		"failed to get http url content",
@@ -53,14 +66,20 @@ func IsMediaError(err error) bool {
 // caused. An edit to the same content, a message that is gone, or a bad media attachment is
 // not one: resending without look would either break the chat or fail with the same error.
 func Refused(err error) bool {
-	if IsMediaError(err) {
-		return false
-	}
 	var ae *APIError
-	if !errors.As(err, &ae) || ae.Code != 400 {
+	if !errors.As(err, &ae) {
 		return false
 	}
 	d := strings.ToLower(ae.Description)
+	if ae.Code == 403 && strings.Contains(d, "bot_method_denied") {
+		return true
+	}
+	if IsMediaError(err) {
+		return false
+	}
+	if ae.Code != 400 {
+		return false
+	}
 	for _, s := range []string{"message is not modified", "message to edit not found", "message can't be edited",
 		"message to delete not found", "chat not found", "query is too old"} {
 		if strings.Contains(d, s) {
@@ -81,6 +100,40 @@ func WithPriority(ctx context.Context, p string) context.Context {
 func priorityOf(ctx context.Context) string {
 	p, _ := ctx.Value(priorityKey{}).(string)
 	return p
+}
+
+// stripButtonStyle removes only "style" from inline buttons, preserving
+// icon_custom_emoji_id and <tg-emoji> tags in message text/caption.
+func stripButtonStyle(body []byte) ([]byte, bool) {
+	if !bytes.Contains(body, []byte(`"style"`)) {
+		return nil, false
+	}
+	var in map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if dec.Decode(&in) != nil {
+		return nil, false
+	}
+	changed := false
+	if rm, ok := in["reply_markup"].(map[string]any); ok {
+		rows, _ := rm["inline_keyboard"].([]any)
+		for _, r := range rows {
+			row, _ := r.([]any)
+			for _, x := range row {
+				if btn, ok := x.(map[string]any); ok {
+					if _, has := btn["style"]; has {
+						delete(btn, "style")
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.Marshal(in)
+	return out, err == nil
 }
 
 // stripLook is a JSON body without the buttons' icons and colours and the text's custom

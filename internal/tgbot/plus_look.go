@@ -300,7 +300,8 @@ func dressButton(btn map[string]any, primary, fallback string, set *plus.Setting
 
 var codeKeys = map[string]string{
 	"m": "home", "s": "sub", "d": "devices", "dp": "devices", "c": "connect", "qr": "qr", "r": "renew", "ru": "renew", "w": "subs",
-	"b": "buy", "tr": "trial", "fp": "free", "x": "traffic", "xu": "traffic", "xk": "package",
+	"b": "buy", "tr": "trial", "fp": "free", "bl": "balance", "bt": "topup", "bx": "cancel",
+	"x": "traffic", "xu": "traffic", "xk": "package",
 	"e": "buy_device", "ep": "pay",
 	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",
 	"tx": "cancel", "dc": "device", "u": "subitem", "su": "subitem", "gc": "check",
@@ -330,6 +331,8 @@ func payProviderKey(cmd, arg string) string {
 		return "pay_card"
 	case "s":
 		return "pay_stars"
+	case "b":
+		return "pay_balance"
 	case "c":
 		return "pay_crypto"
 	}

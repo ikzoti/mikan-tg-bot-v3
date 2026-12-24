@@ -1,22 +1,18 @@
-// Package addon serves Mikan Protocol 2 endpoints (/v2/info, /v2/health, /v2/ui/rpc),
-// the embedded 5-tab admin UI (/ui/*), and the signed webhook endpoint (/webhooks/mikan).
+// Package addon implements the Mikan Addon Protocol v3 UI RPC dispatcher,
+// embedded static UI bundle builder, and diagnostics views.
 package addon
 
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
-	"net"
 	"net/http"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -24,8 +20,8 @@ import (
 	"time"
 
 	"mikanbot/internal/guard"
-	"mikanbot/internal/integration"
 	"mikanbot/internal/plus"
+	"mikanbot/internal/v3"
 )
 
 //go:embed ui
@@ -36,13 +32,6 @@ const (
 	maxImport  = 10000
 	bundleKind = "mikan-tg-bot-settings"
 )
-
-type WebhookDiagnostics interface {
-	Diagnostics(ctx context.Context) integration.DiagnosticsView
-	RetryDLQ(ctx context.Context, key string) error
-	DeleteDLQ(ctx context.Context, key string) error
-	ClearDLQ(ctx context.Context) error
-}
 
 type Broadcaster interface {
 	StartBroadcast(ctx context.Context, j plus.Broadcast) (*plus.Broadcast, error)
@@ -58,13 +47,8 @@ type DocumentSender interface {
 }
 
 type Deps struct {
-	WebhookURL      string
-	Connection      *integration.Connection
-	Webhook         http.Handler
-	WebhookDiag     WebhookDiagnostics
-	ID              string
-	State           string
-	Token           string
+	V3              *v3.Client
+	EventDiag       *EventDiag
 	Version         string
 	Set             *plus.Store
 	Log             *slog.Logger
@@ -87,45 +71,94 @@ type Deps struct {
 	GuardMetrics    func() guard.Metrics
 }
 
-func Serve(ctx context.Context, listen string, d Deps) error {
-	ln, err := net.Listen("tcp", listen)
-	if err != nil {
-		return err
-	}
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	if d.WebhookURL == "" {
-		d.WebhookURL = "http://" + net.JoinHostPort("127.0.0.1", port) + "/webhooks/mikan"
-	}
-	srv := &http.Server{
-		Handler:           Handler(d),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-	}
-	serveCtx, serveCancel := context.WithCancel(ctx)
-	defer serveCancel()
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		<-serveCtx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
-	}()
-	err = srv.Serve(ln)
-	serveCancel()
-	<-shutdownDone
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+// Dispatcher handles v3 inbox ui.rpc calls (and powers the local pagedemo tool).
+type Dispatcher struct {
+	d  Deps
+	sc *statusCache
 }
 
-func Handler(d Deps) http.Handler {
-	tok := &tokenCache{path: d.State, id: d.ID, fixed: d.Token}
-	sc := &statusCache{}
+func NewDispatcher(d Deps) *Dispatcher {
+	if d.Log == nil {
+		d.Log = slog.New(slog.DiscardHandler)
+	}
+	return &Dispatcher{d: d, sc: &statusCache{}}
+}
+
+// InvalidateCache clears cached panel metadata (call on grant.changed / configure).
+func (dp *Dispatcher) InvalidateCache() {
+	dp.sc.invalidate()
+}
+
+// HandleUIRPC adapts v3 inbox "ui.rpc" items into Dispatcher.Dispatch calls.
+// Supports the real Mikan v3 bridge format ({method: "http", params: {method, path, body}})
+// as well as legacy formats ({method: "GET /status", params: ...} and {method: "GET", path: "/status", body: ...}).
+// Domain/validation 4xx/5xx responses are wrapped in {"__rpc_error": true, ...} with ok:true so
+// user-facing Russian validation messages survive Mikan's strict answerError schema.
+func (dp *Dispatcher) HandleUIRPC(ctx context.Context, _ v3.UIRPCCtx, body v3.UIRPCBody) (any, error) {
+	method := strings.TrimSpace(body.Method)
+	rpcPath := strings.TrimSpace(body.Path)
+	payload := body.Body
+	if method == "http" && len(body.Params) > 0 {
+		var p struct {
+			Method string          `json:"method"`
+			Path   string          `json:"path"`
+			Body   json.RawMessage `json:"body"`
+		}
+		if err := json.Unmarshal(body.Params, &p); err != nil {
+			return map[string]any{
+				"__rpc_error": true,
+				"status":      http.StatusBadRequest,
+				"code":        "bad_request",
+				"message":     "некорректный RPC-запрос",
+			}, nil
+		}
+		method = strings.TrimSpace(p.Method)
+		rpcPath = strings.TrimSpace(p.Path)
+		payload = p.Body
+	} else {
+		if rpcPath == "" {
+			if m, p, ok := strings.Cut(method, " "); ok {
+				method = strings.TrimSpace(m)
+				rpcPath = strings.TrimSpace(p)
+			}
+		}
+		if len(payload) == 0 {
+			payload = body.Params
+		}
+	}
+	if len(payload) > maxRPCBody {
+		return map[string]any{
+			"__rpc_error": true,
+			"status":      http.StatusRequestEntityTooLarge,
+			"code":        "too_large",
+			"message":     "размер запроса превысил 1 МБ",
+		}, nil
+	}
+	statusCode, res := dp.Dispatch(ctx, method, rpcPath, payload)
+	if statusCode >= 400 {
+		if ae, ok := res.(apiError); ok {
+			return map[string]any{
+				"__rpc_error": true,
+				"status":      statusCode,
+				"code":        ae.Code,
+				"message":     ae.Message,
+				"field":       ae.Field,
+			}, nil
+		}
+		return map[string]any{
+			"__rpc_error": true,
+			"status":      statusCode,
+			"code":        "error",
+			"message":     http.StatusText(statusCode),
+		}, nil
+	}
+	return res, nil
+}
+
+// DemoHandler serves the static UI and a local /rpc endpoint ONLY for tools/pagedemo and tests.
+// Production containers do NOT listen on any HTTP port.
+func DemoHandler(d Deps) http.Handler {
+	dp := NewDispatcher(d)
 	files, _ := fs.Sub(uiFiles, "ui")
 	etags := map[string]string{}
 	_ = fs.WalkDir(files, ".", func(p string, e fs.DirEntry, err error) error {
@@ -136,22 +169,7 @@ func Handler(d Deps) http.Handler {
 		}
 		return nil
 	})
-	name := map[string]string{"ru": "Telegram-бот подписчиков", "en": "Telegram Subscribers Bot"}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v2/info", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"id": d.ID, "protocol": 2, "version": d.Version, "kind": "bot", "mode": "http",
-			"name": name,
-			"description": map[string]string{
-				"ru": "Конструктор меню с интерактивным превью, сегментированные рассылки, автосообщения, вебхуки с очередью повторов (DLQ) и защита от флуда.",
-				"en": "Visual menu builder with interactive preview, tariff-segmented broadcasts, automations, reliable webhooks with DLQ, and anti-abuse protection.",
-			},
-			"ui": map[string]any{"entry": "/ui/index.html", "title": name},
-		})
-	})
-	mux.HandleFunc("GET /v2/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	})
 	mux.HandleFunc("GET /ui/{file...}", func(w http.ResponseWriter, r *http.Request) {
 		file := r.PathValue("file")
 		if file == "" {
@@ -168,7 +186,8 @@ func Handler(d Deps) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; font-src 'self' data:; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'")
+		// Strict Mikan v3 CSP: font-src 'self' (no data:).
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'")
 		if r.Header.Get("If-None-Match") == tag {
 			w.WriteHeader(http.StatusNotModified)
 			return
@@ -188,19 +207,22 @@ func Handler(d Deps) http.Handler {
 		w.Header().Set("Content-Type", ct)
 		_, _ = w.Write(b)
 	})
-	mux.HandleFunc("POST /v2/ui/rpc", func(w http.ResponseWriter, r *http.Request) { rpc(w, r, d, sc) })
+	mux.HandleFunc("POST /rpc", func(w http.ResponseWriter, r *http.Request) {
+		var c struct {
+			Method string          `json:"method"`
+			Path   string          `json:"path"`
+			Body   json.RawMessage `json:"body"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRPCBody)).Decode(&c); err != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Code: "bad_request", Message: "ожидался корректный JSON (до 1 МБ)"})
+			return
+		}
+		code, res := dp.Dispatch(r.Context(), c.Method, c.Path, c.Body)
+		writeJSON(w, code, res)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.RawPath, "..") {
 			writeJSON(w, http.StatusNotFound, apiError{Code: "not_found"})
-			return
-		}
-		if r.URL.Path == "/webhooks/mikan" && d.Webhook != nil {
-			d.Webhook.ServeHTTP(w, r)
-			return
-		}
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || !tok.matches(got) {
-			writeJSON(w, http.StatusUnauthorized, apiError{Code: "unauthorized", Message: "bad token"})
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -221,12 +243,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-type rpcCall struct {
-	Method string          `json:"method"`
-	Path   string          `json:"path"`
-	Body   json.RawMessage `json:"body"`
-}
-
 type refusedView struct {
 	Text string `json:"text"`
 	At   int64  `json:"at"`
@@ -238,11 +254,22 @@ type chatsView struct {
 	Blocked int  `json:"blocked"`
 }
 
+type v3RuntimeView struct {
+	Protocol            int              `json:"protocol"`
+	AddonAPI            string           `json:"addon_api"`
+	IID                 string           `json:"iid,omitempty"`
+	Scopes              []string         `json:"scopes"`
+	DeniedOptional      []string         `json:"denied_optional"`
+	GrantedChats        []v3.GrantedChat `json:"granted_chats"`
+	AlertsReady         bool             `json:"alerts_ready"`
+	UsersAllReady       bool             `json:"users_all_ready"`
+	EventsReady         bool             `json:"events_ready"`
+	ButtonLookSupported bool             `json:"button_look_supported"`
+}
+
 type statusView struct {
-	WebhookURL       string                `json:"webhook_url"`
+	V3               v3RuntimeView         `json:"v3"`
 	SubscribersReady bool                  `json:"subscribers_ready"`
-	SDKReady         bool                  `json:"sdk_ready"`
-	HookReady        bool                  `json:"hook_ready"`
 	HookTypes        []string              `json:"hook_types"`
 	Version          string                `json:"version"`
 	Brand            string                `json:"brand,omitempty"`
@@ -272,20 +299,18 @@ type statusView struct {
 }
 
 type diagnosticsResponse struct {
-	SDKReady  bool                        `json:"sdk_ready"`
-	HookReady bool                        `json:"hook_ready"`
-	Holder    bool                        `json:"holder"`
-	Chats     chatsView                   `json:"chats"`
-	Guard     guard.Metrics               `json:"guard"`
-	Refused   *refusedView                `json:"refused,omitempty"`
-	MediaErr  *refusedView                `json:"media_error,omitempty"`
-	Webhook   integration.DiagnosticsView `json:"webhook"`
+	V3       v3RuntimeView `json:"v3"`
+	Holder   bool          `json:"holder"`
+	Chats    chatsView     `json:"chats"`
+	Guard    guard.Metrics `json:"guard"`
+	Refused  *refusedView  `json:"refused,omitempty"`
+	MediaErr *refusedView  `json:"media_error,omitempty"`
+	Events   EventDiagView `json:"events"`
 }
 
 type statusCache struct {
 	mu              sync.Mutex
 	at              time.Time
-	sdkReady        bool
 	brand           string
 	builtinDefaults map[string]string
 	panelNotify     map[string]bool
@@ -303,8 +328,48 @@ func (sc *statusCache) invalidate() {
 	sc.mu.Unlock()
 }
 
+func v3RuntimeInfo(c *v3.Client) v3RuntimeView {
+	v := v3RuntimeView{
+		Protocol:            3,
+		AddonAPI:            v3.AddonAPI,
+		Scopes:              []string{},
+		DeniedOptional:      []string{},
+		GrantedChats:        []v3.GrantedChat{},
+		ButtonLookSupported: false,
+	}
+	if c == nil {
+		return v
+	}
+	sess := c.Session()
+	if sess.AddonAPI != "" {
+		v.AddonAPI = sess.AddonAPI
+	}
+	v.IID = sess.Addon.IID
+	for _, sg := range sess.Grant.Scopes {
+		v.Scopes = append(v.Scopes, sg.Scope)
+		if sg.Scope == "alerts:send" {
+			v.AlertsReady = true
+		}
+		if sg.Scope == "users:read" && sg.Objects == "all" {
+			v.UsersAllReady = true
+		}
+		if strings.HasPrefix(sg.Scope, "events.") {
+			v.EventsReady = true
+		}
+	}
+	slices.Sort(v.Scopes)
+	if len(sess.Grant.DeniedOptional) > 0 {
+		v.DeniedOptional = slices.Clone(sess.Grant.DeniedOptional)
+	}
+	if chats := c.GrantedChats(); len(chats) > 0 {
+		v.GrantedChats = chats
+	}
+	return v
+}
+
 func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 	v := statusView{
+		V3:          v3RuntimeInfo(d.V3),
 		Version:     d.Version,
 		Loaded:      d.Set.Loaded(),
 		Settings:    d.Set.Get(),
@@ -312,7 +377,6 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		StarterMenu: plus.StarterMenu(),
 		Buttons:     append([]plus.Button(nil), plus.Buttons...),
 		Styles:      plus.Styles,
-		WebhookURL:  d.WebhookURL,
 		HookTypes:   plus.HookTypes,
 		Texts:       []plus.TextEntry{},
 		Doings:      plus.Doings,
@@ -323,11 +387,6 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		Stats:       d.Stats.All(),
 		Tariffs:     []string{},
 		Holder:      true,
-	}
-	if d.Connection != nil {
-		cfg, _ := d.Connection.Get(ctx)
-		v.SDKReady = cfg.Key != ""
-		v.HookReady = cfg.Secret != ""
 	}
 	if d.Texts != nil {
 		v.Texts = d.Texts()
@@ -348,11 +407,10 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		}
 	}
 
-	// Serve slow panel/SDK metadata from a short TTL cache so 15s UI refreshes stay instant.
 	cacheHit := false
 	if sc != nil {
 		sc.mu.Lock()
-		if !sc.at.IsZero() && time.Since(sc.at) < statusCacheTTL && sc.sdkReady == v.SDKReady {
+		if !sc.at.IsZero() && time.Since(sc.at) < statusCacheTTL {
 			v.Brand = sc.brand
 			v.BuiltinDefaults = sc.builtinDefaults
 			v.PanelNotify = sc.panelNotify
@@ -365,7 +423,7 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 	}
 	if !cacheHit {
 		allOK := true
-		if d.Brand != nil && v.SDKReady {
+		if d.Brand != nil {
 			bctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			v.Brand = strings.TrimSpace(d.Brand(bctx))
 			if bctx.Err() != nil {
@@ -391,8 +449,8 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 			}
 			cancel()
 		}
-		var sdkTariffs []string
-		if d.Connection != nil && v.SDKReady && d.Users != nil {
+		var tariffs []string
+		if d.Users != nil {
 			tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			if names, err := d.Users.TariffNames(tctx); err == nil {
 				clean := make([]string, 0, len(names))
@@ -402,8 +460,8 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 					}
 				}
 				slices.Sort(clean)
-				sdkTariffs = slices.Compact(clean)
-				v.Tariffs = slices.Clone(sdkTariffs)
+				tariffs = slices.Compact(clean)
+				v.Tariffs = slices.Clone(tariffs)
 			} else {
 				allOK = false
 			}
@@ -426,26 +484,11 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		if sc != nil && allOK {
 			sc.mu.Lock()
 			sc.at = time.Now()
-			sc.sdkReady = v.SDKReady
 			sc.brand = v.Brand
 			sc.builtinDefaults = v.BuiltinDefaults
 			sc.panelNotify = v.PanelNotify
-			sc.tariffs = sdkTariffs
+			sc.tariffs = tariffs
 			sc.mu.Unlock()
-		}
-	}
-	if len(v.Tariffs) == 0 && d.Users != nil {
-		if byTg, _, err := d.Users.Snapshot(); err == nil {
-			seen := map[string]bool{}
-			for _, subs := range byTg {
-				for _, s := range subs {
-					if s.TariffName != "" && !seen[s.TariffName] {
-						seen[s.TariffName] = true
-						v.Tariffs = append(v.Tariffs, s.TariffName)
-					}
-				}
-			}
-			slices.Sort(v.Tariffs)
 		}
 	}
 	if d.Bot != nil {
@@ -471,16 +514,9 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 
 func diagnostics(ctx context.Context, d Deps) diagnosticsResponse {
 	res := diagnosticsResponse{
+		V3:     v3RuntimeInfo(d.V3),
 		Holder: true,
-		Webhook: integration.DiagnosticsView{
-			DLQ:    []integration.DeadEvent{},
-			Recent: []integration.LogEntry{},
-		},
-	}
-	if d.Connection != nil {
-		cfg, _ := d.Connection.Get(ctx)
-		res.SDKReady = cfg.Key != ""
-		res.HookReady = cfg.Secret != ""
+		Events: d.EventDiag.Snapshot(),
 	}
 	if d.Bot != nil {
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -503,9 +539,6 @@ func diagnostics(ctx context.Context, d Deps) diagnosticsResponse {
 		if text, at := d.MediaError(); text != "" {
 			res.MediaErr = &refusedView{Text: text, At: at.Unix()}
 		}
-	}
-	if d.WebhookDiag != nil {
-		res.Webhook = d.WebhookDiag.Diagnostics(ctx)
 	}
 	return res
 }
@@ -534,276 +567,187 @@ func broadcastStatus(ctx context.Context, d Deps) (broadcastView, error) {
 	return v, nil
 }
 
-func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
-	var c rpcCall
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRPCBody)).Decode(&c); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, apiError{Code: "too_large", Message: "размер запроса превысил 1 МБ"})
-			return
-		}
-		writeJSON(w, http.StatusBadRequest, apiError{Code: "bad_request", Message: "ожидался корректный JSON (до 1 МБ)"})
-		return
-	}
-	switch c.Method + " " + c.Path {
-	case "PUT /integration":
-		if d.Connection == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "интеграция недоступна в демо-режиме"})
-			return
-		}
-		var input integration.Credentials
-		if !decodeBody(w, c.Body, &input) {
-			return
-		}
-		if err := d.Connection.Save(r.Context(), input); err != nil {
-			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "integration", Message: err.Error()})
-			return
-		}
-		sc.invalidate()
-		cfg, _ := d.Connection.Get(r.Context())
-		if cfg.Key != "" && d.Users != nil {
-			d.Users.Wake()
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "sdk_ready": cfg.Key != "", "hook_ready": cfg.Secret != ""})
+// Dispatch executes one UI RPC route and returns (httpStatus, jsonPayload).
+func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body json.RawMessage) (int, any) {
+	d := dp.d
+	sc := dp.sc
 
+	switch method + " " + rpcPath {
 	case "GET /status":
-		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
+		return http.StatusOK, status(ctx, d, sc)
 
 	case "GET /diagnostics":
-		writeJSON(w, http.StatusOK, diagnostics(r.Context(), d))
-
-	case "POST /dlq/retry":
-		if d.WebhookDiag == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable"})
-			return
-		}
-		var in struct {
-			Key string `json:"key"`
-		}
-		if !decodeBody(w, c.Body, &in) {
-			return
-		}
-		if err := d.WebhookDiag.RetryDLQ(r.Context(), in.Key); err != nil {
-			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "dlq", Message: err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, diagnostics(r.Context(), d))
-
-	case "POST /dlq/delete":
-		if d.WebhookDiag == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable"})
-			return
-		}
-		var in struct {
-			Key string `json:"key"`
-		}
-		if !decodeBody(w, c.Body, &in) {
-			return
-		}
-		if err := d.WebhookDiag.DeleteDLQ(r.Context(), in.Key); err != nil {
-			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "dlq", Message: err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, diagnostics(r.Context(), d))
-
-	case "POST /dlq/clear":
-		if d.WebhookDiag == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable"})
-			return
-		}
-		if err := d.WebhookDiag.ClearDLQ(r.Context()); err != nil {
-			writeJSON(w, http.StatusInternalServerError, apiError{Code: "dlq", Message: err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, diagnostics(r.Context(), d))
+		return http.StatusOK, diagnostics(ctx, d)
 
 	case "PUT /settings":
 		var next plus.Settings
-		if !decodeBody(w, c.Body, &next) {
-			return
+		if err := unmarshalBody(body, &next); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
-		if _, err := d.Set.Save(r.Context(), next); err != nil {
-			saveFailed(w, d, "settings", err)
-			return
+		if _, err := d.Set.Save(ctx, next); err != nil {
+			return saveError(d, "settings", err)
 		}
 		sc.invalidate()
 		d.Log.Info("settings saved")
 		if d.Saved != nil {
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				d.Saved(ctx)
+				d.Saved(sctx)
 			}()
 		}
-		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
+		return http.StatusOK, status(ctx, d, sc)
 
 	case "PUT /menu":
 		if d.Menu == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "конструктор меню недоступен"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "конструктор меню недоступен"}
 		}
 		var next plus.Menu
-		if !decodeBody(w, c.Body, &next) {
-			return
+		if err := unmarshalBody(body, &next); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
-		if _, err := d.Menu.Save(r.Context(), next, func(m *plus.Menu, t int64) { m.Saved = t }); err != nil {
-			saveFailed(w, d, "menu", err)
-			return
+		if _, err := d.Menu.Save(ctx, next, func(m *plus.Menu, t int64) { m.Saved = t }); err != nil {
+			return saveError(d, "menu", err)
 		}
 		if d.ClearMediaError != nil {
 			d.ClearMediaError()
 		}
 		d.Log.Info("menu saved")
-		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
+		return http.StatusOK, status(ctx, d, sc)
 
 	case "PUT /auto":
 		if d.Auto == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "автоматизации недоступны"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "автоматизации недоступны"}
 		}
 		var next plus.Auto
-		if !decodeBody(w, c.Body, &next) {
-			return
+		if err := unmarshalBody(body, &next); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
-		if _, err := d.Auto.Save(r.Context(), next, func(a *plus.Auto, t int64) { a.Saved = t }); err != nil {
-			saveFailed(w, d, "auto", err)
-			return
+		if _, err := d.Auto.Save(ctx, next, func(a *plus.Auto, t int64) { a.Saved = t }); err != nil {
+			return saveError(d, "auto", err)
 		}
 		d.Log.Info("automations saved")
-		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
+		return http.StatusOK, status(ctx, d, sc)
 
 	case "GET /broadcast":
-		v, err := broadcastStatus(r.Context(), d)
+		v, err := broadcastStatus(ctx, d)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, apiError{Code: "panel", Message: "панель не ответила: " + err.Error()})
-			return
+			return http.StatusBadGateway, apiError{Code: "panel", Message: "панель не ответила: " + err.Error()}
 		}
-		writeJSON(w, http.StatusOK, v)
+		return http.StatusOK, v
 
 	case "POST /broadcast/estimate":
 		if d.Bot == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"}
 		}
 		var in struct {
 			Audience string   `json:"audience"`
 			Tariffs  []string `json:"tariffs"`
 		}
-		if !decodeBody(w, c.Body, &in) {
-			return
+		if err := unmarshalBody(body, &in); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
 		n, err := d.Bot.AudienceEstimate(in.Audience, in.Tariffs)
 		if err != nil {
-			broadcastFailed(w, d, err)
-			return
+			return broadcastError(d, err)
 		}
-		writeJSON(w, http.StatusOK, map[string]int{"count": n})
+		return http.StatusOK, map[string]int{"count": n}
 
 	case "POST /broadcast":
 		if d.Bot == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"}
 		}
 		var j plus.Broadcast
-		if !decodeBody(w, c.Body, &j) {
-			return
+		if err := unmarshalBody(body, &j); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
-		if _, err := d.Bot.StartBroadcast(r.Context(), j); err != nil {
-			broadcastFailed(w, d, err)
-			return
+		if _, err := d.Bot.StartBroadcast(ctx, j); err != nil {
+			return broadcastError(d, err)
 		}
-		v, _ := broadcastStatus(r.Context(), d)
-		writeJSON(w, http.StatusOK, v)
+		v, _ := broadcastStatus(ctx, d)
+		return http.StatusOK, v
 
 	case "POST /broadcast/cancel":
 		if d.Bot == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рассылки недоступны"}
 		}
-		if _, err := d.Bot.CancelBroadcast(r.Context()); err != nil {
-			broadcastFailed(w, d, err)
-			return
+		if _, err := d.Bot.CancelBroadcast(ctx); err != nil {
+			return broadcastError(d, err)
 		}
-		v, _ := broadcastStatus(r.Context(), d)
-		writeJSON(w, http.StatusOK, v)
+		v, _ := broadcastStatus(ctx, d)
+		return http.StatusOK, v
 
 	case "POST /chats/import":
 		if d.Chats == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "хранилище чатов недоступно"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "хранилище чатов недоступно"}
 		}
 		var in struct {
 			IDs []int64 `json:"ids"`
 		}
-		if !decodeBody(w, c.Body, &in) {
-			return
+		if err := unmarshalBody(body, &in); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
 		if len(in.IDs) > maxImport {
-			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: "за один раз — не больше 10 000 ID"})
-			return
+			return http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: "за один раз — не больше 10 000 ID"}
 		}
 		if !d.Chats.Loaded() {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "loading", Message: "список чатов ещё загружается"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "loading", Message: "список чатов ещё загружается"}
 		}
 		added := d.Chats.Seed(in.IDs)
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			fctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			d.Chats.Flush(ctx)
+			d.Chats.Flush(fctx)
 		}()
 		total, blocked := d.Chats.Counts()
 		d.Log.Info("chats imported", "sent", len(in.IDs), "added", added, "total", total)
-		writeJSON(w, http.StatusOK, map[string]int{"added": added, "total": total, "blocked": blocked})
+		return http.StatusOK, map[string]int{"added": added, "total": total, "blocked": blocked}
 
 	case "GET /export":
-		writeJSON(w, http.StatusOK, exportOf(d))
+		return http.StatusOK, exportOf(d)
 
 	case "POST /export/telegram":
 		sender, ok := d.Bot.(DocumentSender)
 		if !ok || sender == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "отправка файла в Telegram недоступна"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "отправка файла в Telegram недоступна"}
 		}
 		var in struct {
 			Chat int64 `json:"chat"`
 		}
-		if len(c.Body) > 0 && !decodeBody(w, c.Body, &in) {
-			return
+		if len(body) > 0 {
+			if err := unmarshalBody(body, &in); err != nil {
+				return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
+			}
 		}
 		chat := in.Chat
 		if chat <= 0 && d.Set != nil {
 			chat = d.Set.Get().TestChat
 		}
 		if chat <= 0 {
-			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: "Укажите свой Telegram ID в блоке «Тестовые сообщения» (вкладка «API и вебхуки»)"})
-			return
+			return http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: "Укажите свой Telegram ID в блоке «Тестовые сообщения» (вкладка «Подключение»)" }
 		}
 		raw, err := json.MarshalIndent(exportOf(d), "", "  ")
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, apiError{Code: "internal", Message: "не удалось собрать JSON"})
-			return
+			return http.StatusInternalServerError, apiError{Code: "internal", Message: "не удалось собрать JSON"}
 		}
 		filename := "mikan-tg-bot-settings-" + time.Now().UTC().Format("2006-01-02") + ".json"
 		caption := "Бэкап настроек mikan-tg-bot"
 		if d.Version != "" {
 			caption += " (" + d.Version + ")"
 		}
-		if err := sender.SendBackup(r.Context(), chat, filename, raw, caption); err != nil {
-			broadcastFailed(w, d, err)
-			return
+		if err := sender.SendBackup(ctx, chat, filename, raw, caption); err != nil {
+			return broadcastError(d, err)
 		}
 		d.Log.Info("settings backup sent to telegram", "chat", chat, "bytes", len(raw))
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filename": filename})
+		return http.StatusOK, map[string]any{"ok": true, "filename": filename}
 
 	case "POST /import":
 		var in bundle
-		if !decodeBody(w, c.Body, &in) {
-			return
+		if err := unmarshalBody(body, &in); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
-		if err := importBundle(r.Context(), d, in); err != nil {
-			saveFailed(w, d, "import", err)
-			return
+		if err := importBundle(ctx, d, in); err != nil {
+			return saveError(d, "import", err)
 		}
 		sc.invalidate()
 		if d.ClearMediaError != nil {
@@ -812,48 +756,43 @@ func rpc(w http.ResponseWriter, r *http.Request, d Deps, sc *statusCache) {
 		d.Log.Info("settings bundle imported")
 		if in.Settings != nil && d.Saved != nil {
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				d.Saved(ctx)
+				d.Saved(sctx)
 			}()
 		}
-		writeJSON(w, http.StatusOK, status(r.Context(), d, sc))
+		return http.StatusOK, status(ctx, d, sc)
 
 	case "POST /test":
 		if d.Bot == nil {
-			writeJSON(w, http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "бот недоступен"})
-			return
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "бот недоступен"}
 		}
 		var in struct {
 			Chat    int64        `json:"chat"`
 			Message plus.Message `json:"message"`
 		}
-		if !decodeBody(w, c.Body, &in) {
-			return
+		if err := unmarshalBody(body, &in); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
 		}
 		in.Message.Normalize()
 		if err := in.Message.Valid("message", "сообщение"); err != nil {
-			saveFailed(w, d, "test", err)
-			return
+			return saveError(d, "test", err)
 		}
 		if in.Chat <= 0 {
-			writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "invalid", Field: "test_chat", Message: "укажите свой Telegram ID"})
-			return
+			return http.StatusUnprocessableEntity, apiError{Code: "invalid", Field: "test_chat", Message: "укажите свой Telegram ID"}
 		}
-		tctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err := d.Bot.TestMessage(tctx, in.Chat, in.Message); err != nil {
 			if err.Error() == "not_holder" {
-				writeJSON(w, http.StatusConflict, apiError{Code: "not_holder", Message: notHolderText})
-				return
+				return http.StatusConflict, apiError{Code: "not_holder", Message: notHolderText}
 			}
-			writeJSON(w, http.StatusBadGateway, apiError{Code: "telegram", Message: telegramText(err)})
-			return
+			return http.StatusBadGateway, apiError{Code: "telegram", Message: telegramText(err)}
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return http.StatusOK, map[string]bool{"ok": true}
 
 	default:
-		writeJSON(w, http.StatusNotFound, apiError{Code: "not_found", Message: c.Method + " " + c.Path})
+		return http.StatusNotFound, apiError{Code: "not_found", Message: method + " " + rpcPath}
 	}
 }
 
@@ -879,7 +818,6 @@ func importBundle(ctx context.Context, d Deps, in bundle) error {
 	if in.Kind != bundleKind {
 		return &plus.FieldError{Field: "import", Message: "неподдерживаемый формат: нужен файл из «Выгрузить настройки» этого бота"}
 	}
-	// Pre-validate every section (including custom text checks and 64 KiB KV caps) before writing anything.
 	if in.Settings != nil {
 		if err := d.Set.Validate(*in.Settings); err != nil {
 			return err
@@ -921,44 +859,42 @@ func importBundle(ctx context.Context, d Deps, in bundle) error {
 	return nil
 }
 
-func decodeBody(w http.ResponseWriter, body json.RawMessage, v any) bool {
+func unmarshalBody(body json.RawMessage, v any) error {
 	if err := json.Unmarshal(body, v); err != nil {
-		writeJSON(w, http.StatusBadRequest, apiError{Code: "bad_request", Message: "ошибка чтения JSON: " + err.Error()})
-		return false
+		return errors.New("ошибка чтения JSON: " + err.Error())
 	}
-	return true
+	return nil
 }
 
-func saveFailed(w http.ResponseWriter, d Deps, what string, err error) {
+func saveError(d Deps, what string, err error) (int, apiError) {
 	var fe *plus.FieldError
 	if errors.As(err, &fe) {
-		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: fe.Message, Field: fe.Field})
-		return
+		return http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: fe.Message, Field: fe.Field}
 	}
 	d.Log.Warn("save failed", "what", what, "err", err)
-	writeJSON(w, http.StatusInternalServerError, apiError{Code: "save_failed", Message: "не удалось сохранить данные в панель"})
+	return http.StatusInternalServerError, apiError{Code: "save_failed", Message: "не удалось сохранить данные в панель"}
 }
 
-func broadcastFailed(w http.ResponseWriter, d Deps, err error) {
+func broadcastError(d Deps, err error) (int, apiError) {
 	var fe *plus.FieldError
 	switch {
 	case errors.As(err, &fe):
-		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: fe.Message, Field: fe.Field})
+		return http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: fe.Message, Field: fe.Field}
 	case err.Error() == "broadcast_busy":
-		writeJSON(w, http.StatusConflict, apiError{Code: "busy", Message: "уже идёт рассылка: дождитесь завершения или остановите её"})
+		return http.StatusConflict, apiError{Code: "busy", Message: "уже идёт рассылка: дождитесь завершения или остановите её"}
 	case err.Error() == "broadcast_users":
-		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "users", Message: "для фильтра по подпискам и тарифам проверьте подключение SDK и дождитесь загрузки подписчиков"})
+		return http.StatusUnprocessableEntity, apiError{Code: "users", Message: "для фильтра по подпискам и тарифам требуется право users:read (все подписки) и завершённая загрузка списка"}
 	case err.Error() == "not_holder":
-		writeJSON(w, http.StatusConflict, apiError{Code: "not_holder", Message: notHolderText})
+		return http.StatusConflict, apiError{Code: "not_holder", Message: notHolderText}
 	case err.Error() == "broadcast_empty":
-		writeJSON(w, http.StatusUnprocessableEntity, apiError{Code: "empty", Message: "в выбранном сегменте нет получателей"})
+		return http.StatusUnprocessableEntity, apiError{Code: "empty", Message: "в выбранном сегменте нет получателей"}
 	default:
 		d.Log.Warn("broadcast failed", "err", err)
-		writeJSON(w, http.StatusInternalServerError, apiError{Code: "failed", Message: "не получилось: " + err.Error()})
+		return http.StatusInternalServerError, apiError{Code: "failed", Message: "не получилось: " + err.Error()}
 	}
 }
 
-const notHolderText = "бот сейчас у другого аддона: в «Аддоны» нажмите «Отдать бота», чтобы он мог писать в Telegram"
+const notHolderText = "бот сейчас у другого аддона: в «Аддоны» передайте бота этой установке, чтобы он мог писать в Telegram"
 
 func telegramText(err error) string {
 	s := err.Error()
@@ -971,61 +907,4 @@ func telegramText(err error) string {
 		return "Telegram не смог загрузить вложение по этому адресу"
 	}
 	return "Telegram ответил: " + s
-}
-
-type tokenCache struct {
-	path, id string
-	fixed    string
-	mu       sync.Mutex
-	token    string
-	mod      time.Time
-	size     int64
-	checked  time.Time
-}
-
-func (t *tokenCache) matches(got string) bool {
-	if t.fixed != "" {
-		return eq(got, t.fixed)
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	since := time.Since(t.checked)
-	if since > 2*time.Second || (!eq(got, t.token) && since > 200*time.Millisecond) {
-		t.reload(!eq(got, t.token))
-	}
-	return t.token != "" && eq(got, t.token)
-}
-
-func eq(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
-
-func (t *tokenCache) reload(force bool) {
-	t.checked = time.Now()
-	fi, err := os.Stat(t.path)
-	if err != nil {
-		t.token, t.mod, t.size = "", time.Time{}, 0
-		return
-	}
-	if !force && fi.ModTime().Equal(t.mod) && fi.Size() == t.size {
-		return
-	}
-	f, err := os.Open(t.path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	var st struct {
-		Adapters map[string]struct {
-			Token  string `json:"token"`
-			Source string `json:"source"`
-		} `json:"adapters"`
-	}
-	if json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&st) != nil {
-		return
-	}
-	a, ok := st.Adapters[t.id]
-	if !ok || a.Source != "external" {
-		t.token, t.mod, t.size = "", fi.ModTime(), fi.Size()
-		return
-	}
-	t.token, t.mod, t.size = a.Token, fi.ModTime(), fi.Size()
 }

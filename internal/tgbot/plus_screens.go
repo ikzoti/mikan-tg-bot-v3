@@ -507,7 +507,7 @@ func (b *Bot) trafficText(ctx context.Context, lang string, w *words, u db.User,
 			}
 		}
 		items = append(items, fillTemplate(item, map[string]string{
-			"package": o.Package.Name, "about": billing.DescribePackage(o.Package, o.Pool, lang), "pool": pool,
+			"package": o.Package.Name, "about": describePackageOffer(o, lang), "pool": pool,
 			"size": w.bytes(o.Package.Bytes), "price": w.cheapest(billing.Offer{Stars: o.Stars, Rub: o.Rub}),
 		}, nil))
 	}
