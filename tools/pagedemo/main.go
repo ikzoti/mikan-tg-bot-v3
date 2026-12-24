@@ -110,7 +110,7 @@ func main() {
 	mux.HandleFunc("/api/v1/addon/session", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"token": "mat_demo", "expires_in": 900, "addon_api": "3.0",
-			"addon": map[string]any{"iid": "i_demo", "ref": v3.DefaultRef, "version": "3.0.0-demo", "epoch": 1},
+			"addon": map[string]any{"iid": "i_demo", "ref": v3.DefaultRef, "version": "3.0.1", "epoch": 1},
 			"grant": map[string]any{
 				"rev": 1, "state": "active",
 				"scopes": []map[string]any{
@@ -134,7 +134,7 @@ func main() {
 	mux.HandleFunc("/api/v1/bot/chats", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"items": []map[string]any{
-				{"id": -1001999888777, "type": "supergroup", "title": "Операции Shine VPN", "thread_id": 12},
+				{"id": -1001999888777, "type": "supergroup", "title": "Операции VPN", "thread_id": 12},
 			},
 		})
 	})
@@ -176,7 +176,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	v3Client := v3.NewClient(v3.Config{APIURL: panelSrv.URL, BootstrapRaw: "mab_demo", Version: "3.0.0-demo"})
+	v3Client := v3.NewClient(v3.Config{APIURL: panelSrv.URL, BootstrapRaw: "mab_demo", Version: "3.0.1"})
 	_, _ = v3Client.Handshake(ctx)
 	_, _ = v3Client.RefreshChats(ctx)
 
@@ -237,7 +237,7 @@ func main() {
 	addonHandler := addon.DemoHandler(addon.Deps{
 		V3:        v3Client,
 		EventDiag: evDiag,
-		Version:   "3.0.0-demo",
+		Version:   "3.0.1",
 		Set:       set,
 		Log:       log,
 		Texts:     tgbot.TextEntries,
@@ -261,7 +261,7 @@ func main() {
 		PanelNotify: func(context.Context) map[string]bool {
 			return map[string]bool{"expire_3d": true, "expire_1d": true, "expired": false, "traffic_90": true, "traffic_100": true}
 		},
-		Brand: func(context.Context) string { return "Shine VPN" },
+		Brand: func(context.Context) string { return "Мой VPN" },
 		Bot:   &demoBot{ctx: ctx, jobs: jobs, chats: chats, users: users, log: log, holder: !*fresh},
 	})
 
