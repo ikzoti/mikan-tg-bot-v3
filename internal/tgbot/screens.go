@@ -53,10 +53,16 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 			home := []tgate.Button{{Text: w.back, CallbackData: "m"}}
 			switch cmd {
 			case "b":
-				t, kb := b.shopList(ctx, cfg.Lang, w, w.buyTitle, "tn", notice, home)
+				offers, av := b.offers(ctx)
+				if b.skipSingleTariff() && len(offers) == 1 {
+					t, kb := b.shopTariffWithOffers(ctx, cfg.Lang, w, strconv.FormatInt(offers[0].Tariff.ID, 10), "tn", "pn", home, offers, av)
+					return b.screenPage("tariff", withNoticeHTML(notice, t), kb)
+				}
+				t, kb := b.shopListWithOffers(ctx, cfg.Lang, w, w.buyTitle, "tn", notice, home, offers)
 				return b.screenPage("shop", t, kb)
 			case "tn":
-				t, kb := b.shopTariff(ctx, cfg.Lang, w, arg, "tn", "pn", shopBack(w, "tn", arg, "b"))
+				offers, av := b.offers(ctx)
+				t, kb := b.shopTariffWithOffers(ctx, cfg.Lang, w, arg, "tn", "pn", b.shopBackWithOffers(w, "tn", arg, "b", offers), offers, av)
 				return b.screenPage("tariff", t, kb)
 			case "pn":
 				id, _, _ := strings.Cut(arg, ":")
@@ -73,6 +79,9 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		return textPage(b.balanceScreen(ctx, w, chat, notice))
 	case "bt":
 		return textPage(b.topupScreen(ctx, cfg, w, chat, notice))
+	case "rf":
+		t, kb := b.referralScreen(ctx, cfg, w, chat, notice)
+		return b.screenPage("referral", t, kb)
 	}
 	if !ok {
 		if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
@@ -97,7 +106,8 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	}
 	switch cmd {
 	case "t":
-		t, kb := b.shopTariff(ctx, cfg.Lang, w, arg, "t", "py", shopBack(w, "t", arg, "r"))
+		offers, av := b.offers(ctx)
+		t, kb := b.shopTariffWithOffers(ctx, cfg.Lang, w, arg, "t", "py", b.shopBackWithOffers(w, "t", arg, "r", offers), offers, av)
 		return b.screenPage("tariff", t, kb)
 	case "py":
 		id, _, _ := strings.Cut(arg, ":")
@@ -207,7 +217,15 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 		}
 		return b.screenPage("connect", withNotice(text), &tgate.Keyboard{InlineKeyboard: append(rows, back)})
 	case "r":
-		if offers, _ := b.offers(ctx); len(offers) > 0 {
+		if offers, av := b.offers(ctx); len(offers) > 0 {
+			if b.skipSingleTariff() && len(offers) == 1 {
+				t, kb := b.shopTariffWithOffers(ctx, cfg.Lang, w, strconv.FormatInt(offers[0].Tariff.ID, 10), "t", "py", back, offers, av)
+				if sup := b.menuSupport(ctx, cfg); sup != "" && len(kb.InlineKeyboard) > 0 {
+					last := kb.InlineKeyboard[len(kb.InlineKeyboard)-1]
+					kb.InlineKeyboard = append(kb.InlineKeyboard[:len(kb.InlineKeyboard)-1], []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}}, last)
+				}
+				return b.screenPage("tariff", withNoticeHTML(notice, t), kb)
+			}
 			text, kb := b.shopListWithOffers(ctx, cfg.Lang, w, fmt.Sprintf(w.renewTitle, u.Name), "t", notice, nil, offers)
 			if sup := b.menuSupport(ctx, cfg); sup != "" {
 				kb.InlineKeyboard = append(kb.InlineKeyboard, []tgate.Button{{Text: labelOf(cfg, "support", w.support), URL: sup}})

@@ -179,11 +179,15 @@ func tariffArg(s string) (id int64, days *int64, ok bool) {
 // shows its terms first, a button each. arg is <id> or <id>.<days>; prefix is the screen's
 // ("tn" new, "t" renew), pay the pay buttons' ("pn", "py").
 func (b *Bot) shopTariff(ctx context.Context, lang string, w *words, arg, prefix, pay string, back []tgate.Button) (string, *tgate.Keyboard) {
+	offers, av := b.offers(ctx)
+	return b.shopTariffWithOffers(ctx, lang, w, arg, prefix, pay, back, offers, av)
+}
+
+func (b *Bot) shopTariffWithOffers(ctx context.Context, lang string, w *words, arg, prefix, pay string, back []tgate.Button, offers []billing.Offer, av billing.Available) (string, *tgate.Keyboard) {
 	id, days, valid := tariffArg(arg)
 	if !valid {
 		return html.EscapeString(w.notForSale), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
-	offers, av := b.offers(ctx)
 	for _, o := range offers {
 		if o.Tariff.ID != id {
 			continue
@@ -225,12 +229,20 @@ func (b *Bot) shopTariff(ctx context.Context, lang string, w *words, arg, prefix
 }
 
 // shopBack is where the back button of a tariff screen leads: the term list of a tariff
-// sold for several when a term is shown, else the list of tariffs.
+// sold for several when a term is shown, else the list of tariffs (or home when the single
+// tariff list is skipped).
 func shopBack(w *words, prefix, arg, list string) []tgate.Button {
 	if id, _, found := strings.Cut(arg, "."); found {
 		return []tgate.Button{{Text: w.back, CallbackData: prefix + ":" + id}}
 	}
 	return []tgate.Button{{Text: w.back, CallbackData: list}}
+}
+
+func (b *Bot) shopBackWithOffers(w *words, prefix, arg, list string, offers []billing.Offer) []tgate.Button {
+	if _, _, found := strings.Cut(arg, "."); !found && b.skipSingleTariff() && len(offers) == 1 {
+		return []tgate.Button{{Text: w.back, CallbackData: "m"}}
+	}
+	return shopBack(w, prefix, arg, list)
 }
 
 // shopInvoice opens the invoice and shows its pay button.
@@ -409,6 +421,7 @@ func (b *Bot) takeTrial(ctx context.Context, lang string, w *words, chat int64) 
 			what = billing.Describe(t, t.DurationDays, lang)
 		}
 	}
+	b.scheduleNotConnected(ctx, chat, u, b.d.Now())
 	return fmt.Sprintf(html.EscapeString(w.trialDone), html.EscapeString(what)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.trialOpen, CallbackData: "m"}}}}
 }
 

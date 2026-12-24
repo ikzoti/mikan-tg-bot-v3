@@ -28,6 +28,7 @@ var SystemScreenMediaKeys = map[string]string{
 	"tariff":   "shop.tariff",
 	"traffic":  "traffic.screen",
 	"device":   "device.screen",
+	"referral": "referral.screen",
 }
 
 // Settings are saved as one JSON value in the panel KV store (key "settings").
@@ -37,8 +38,10 @@ type Settings struct {
 	Texts             map[string]string `json:"texts"`
 	ScreenMedia       map[string]Media  `json:"screen_media,omitempty"`
 	SubsInSub         bool              `json:"subs_in_sub,omitempty"`
+	SkipSingleTariff  bool              `json:"skip_single_tariff,omitempty"`
 	HideBuyDeviceSub  bool              `json:"hide_buy_device_sub,omitempty"`
 	HideBuyDeviceDevs bool              `json:"hide_buy_device_devs,omitempty"`
+	Referral          ReferralConfig    `json:"referral"`
 	TestChat          int64             `json:"test_chat,omitempty"`
 	Saved             int64             `json:"saved"`
 }
@@ -106,6 +109,8 @@ var Buttons = []Button{
 	bt("payurl", "Оплатить", "ссылка оплаты"),
 	bt("traffic", "Докупить трафик", "пакеты трафика"),
 	bt("buy_device", "Докупить устройство", "дополнительный слот устройства"),
+	bt("referral", "Пригласить друга", "реферальный экран и ссылка"),
+	bt("ref_share", "Поделиться ссылкой", "кнопка пересылки реферальной ссылки другу"),
 	bt("package", "Пакет трафика", "выбор пакета"),
 	bt("newlink", "Новая ссылка", "перевыпуск ссылки"),
 	bt("remove", "Убрать из бота", "отвязка подписки от чата"),
@@ -134,11 +139,13 @@ func Default() Settings {
 		Guard:       guard.DefaultConfig(),
 		Texts:       map[string]string{},
 		ScreenMedia: map[string]Media{},
+		Referral:    DefaultReferralConfig(),
 	}
 }
 
 var (
 	emojiID    = regexp.MustCompile(`^[0-9]{5,25}$`)
+	termDaysRe = regexp.MustCompile(`^[0-9]{1,4}$`)
 	maxEmoji   = 150
 	maxLibrary = 300
 )
@@ -201,6 +208,7 @@ func (s *Settings) Normalize() {
 	} else {
 		s.Guard.Normalize()
 	}
+	s.Referral.Normalize()
 
 	if s.Texts == nil {
 		s.Texts = map[string]string{}
@@ -281,6 +289,9 @@ func (s *Settings) Valid() error {
 			return err
 		}
 	}
+	if err := s.Referral.Valid(); err != nil {
+		return err
+	}
 	if s.TestChat < 0 {
 		return &FieldError{"test_chat", "Telegram ID должен быть положительным числом"}
 	}
@@ -291,6 +302,9 @@ func validKey(k string) bool {
 	if strings.HasPrefix(k, "btn:") || strings.HasPrefix(k, "page:") {
 		id := k[strings.IndexByte(k, ':')+1:]
 		return id != "" && len(id) <= 16 && !strings.ContainsAny(id, ": ")
+	}
+	if days, ok := strings.CutPrefix(k, "term:"); ok {
+		return termDaysRe.MatchString(days)
 	}
 	return slices.ContainsFunc(Buttons, func(b Button) bool { return b.Key == k })
 }

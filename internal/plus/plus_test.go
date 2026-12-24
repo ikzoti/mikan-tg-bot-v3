@@ -89,6 +89,50 @@ func TestSettingsScreenMediaNormalizeAndValidate(t *testing.T) {
 	}
 }
 
+func TestSettingsTermIconKeysAndNotConnectedTrigger(t *testing.T) {
+	s := Default()
+	s.SkipSingleTariff = true
+	s.Look.On = true
+	s.Look.Icons["term"] = Icon{ID: "5397922486820058554"}
+	s.Look.Icons["term:90"] = Icon{Style: "success"}
+	s.Look.Icons["term:bad"] = Icon{Style: "danger"}
+	s.Normalize()
+	if _, exists := s.Look.Icons["term:bad"]; exists {
+		t.Fatal("invalid term:bad key should be dropped on Normalize")
+	}
+	if ic := s.Look.Icons["term:90"]; ic.Style != "success" {
+		t.Fatalf("term:90 icon lost: %+v", ic)
+	}
+	if err := s.Valid(); err != nil {
+		t.Fatalf("valid term:90 settings rejected: %v", err)
+	}
+
+	a := DefaultAuto()
+	a.Rules = []Rule{{
+		ID:      "nc1",
+		Name:    "Помощь с подключением",
+		On:      true,
+		Trigger: "not_connected",
+		Delay:   120,
+		Tariffs: []string{"Пробный"},
+		Message: Message{Text: "Нужна помощь с подключением?"},
+	}}
+	a.Normalize()
+	if len(a.Rules[0].Tariffs) != 1 || a.Rules[0].Tariffs[0] != "Пробный" {
+		t.Fatalf("not_connected should preserve Tariffs filter, got %v", a.Rules[0].Tariffs)
+	}
+	if err := a.Valid(); err != nil {
+		t.Fatalf("not_connected rule failed validation: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	ru := rawUser{ID: 7, State: "active", UsedUp: 100, UsedDown: 250, OnlineAt: &now}
+	sub := ru.toSub(nil)
+	if sub.UsedBytes != 350 || sub.OnlineAt == nil || !sub.OnlineAt.Equal(now) {
+		t.Fatalf("toSub traffic/online mismatch: %+v", sub)
+	}
+}
+
 func TestKVv3PreconditionFailedAndCursorPagination(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

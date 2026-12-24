@@ -748,6 +748,62 @@ func (b *V3Backend) TagCampaign(ctx context.Context, tgID int64, campaign string
 	)
 }
 
+// AccountHandle returns the last seen Mikan v3 acc_... handle for tgID (empty if unknown).
+func (b *V3Backend) AccountHandle(tgID int64) string {
+	if tgID <= 0 {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.interactions[tgID].account
+}
+
+// HasScope reports whether the current Mikan v3 grant includes scope.
+func (b *V3Backend) HasScope(scope string) bool {
+	return b.client != nil && b.client.HasScope(scope)
+}
+
+// ExtendUser adds bonus days to a subscription via POST /api/v1/users/{id}/extend (scope users:grant).
+func (b *V3Backend) ExtendUser(ctx context.Context, userID, days int64, idempotencyKey string) error {
+	if userID <= 0 || days <= 0 {
+		return fmt.Errorf("invalid extend arguments")
+	}
+	return b.client.DoJSON(ctx, http.MethodPost,
+		"/api/v1/users/"+strconv.FormatInt(userID, 10)+"/extend",
+		map[string]int64{"days": days}, nil,
+		v3.RequestOptions{IdempotencyKey: idempotencyKey},
+	)
+}
+
+// CreditBalance credits an account's internal balance via POST /api/v1/balances/{account}/credits (scope balance:credit).
+func (b *V3Backend) CreditBalance(ctx context.Context, account string, minor int64, currency, reason, idempotencyKey string) error {
+	if account == "" || minor <= 0 {
+		return fmt.Errorf("invalid balance credit arguments")
+	}
+	if currency == "" {
+		currency = "RUB"
+	}
+	if reason == "" {
+		reason = "Referral bonus"
+	}
+	if len(reason) > 200 {
+		reason = reason[:200]
+	}
+	body := map[string]any{
+		"amount": map[string]any{
+			"minor":    minor,
+			"currency": currency,
+			"exp":      2,
+		},
+		"reason": reason,
+	}
+	return b.client.DoJSON(ctx, http.MethodPost,
+		"/api/v1/balances/"+url.PathEscape(account)+"/credits",
+		body, nil,
+		v3.RequestOptions{IdempotencyKey: idempotencyKey},
+	)
+}
+
 // In Mikan v3, link codes and subscription URL messages are intercepted by the panel itself.
 func (b *V3Backend) UserOfCode(context.Context, string) (int64, error)      { return 0, tgate.ErrLinkInvalid }
 func (b *V3Backend) UserOfAddress(context.Context, string) (int64, bool)     { return 0, false }

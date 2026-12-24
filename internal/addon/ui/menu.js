@@ -2,7 +2,7 @@
 "use strict";
 
 window.MenuTab = (() => {
-  const { $, el, clone, newID, ask, attachment, STYLE_NAMES, emojiInput, mediaEditor, markdownToolbar, rowsEditor, setLivePreview } = K;
+  const { $, el, clone, newID, ask, attachment, STYLE_NAMES, emojiInput, mediaEditor, markdownToolbar, rowsEditor, tariffChips, setLivePreview } = K;
 
   // System screens rendered by Mikan (templates live in settings.texts, media in settings.screen_media).
   const SYS_SCREENS = [
@@ -122,7 +122,20 @@ window.MenuTab = (() => {
         { iconKey: "payurl", textKey: "payButton", name: "Кнопка «Оплатить» в счёте (%s — сумма)" },
         { iconKey: "back", textKey: "back", name: "Назад" },
       ],
-      phrases: ["deviceTitle", "deviceNow", "deviceKeep", "deviceUntil", "deviceLeft", "deviceGone", "payHow", "payDevice", "paidDevice"],
+      phrases: ["deviceTitle", "deviceNow", "deviceKeep", "deviceUntil", "deviceLeft", "deviceShortWarn", "deviceGone", "payHow", "payDevice", "paidDevice"],
+    },
+    {
+      key: "referral",
+      name: "Пригласить друга",
+      short: "Реферальная ссылка, бонусы и антифрод",
+      tpl: "referral.screen",
+      buttonsNote: "Настройте иконки и цвета кнопок «Пригласить друга», «Поделиться», «Скопировать» и «Назад».",
+      buttons: [
+        { iconKey: "referral", name: "Кнопка «Пригласить друга» (в меню)" },
+        { iconKey: "ref_share", name: "Поделиться с другом" },
+        { iconKey: "copy", name: "Скопировать ссылку" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
     },
   ];
 
@@ -135,6 +148,7 @@ window.MenuTab = (() => {
     renew: "shop",
     traffic: "traffic",
     buy_device: "device",
+    referral: "referral",
   };
 
   let view = null;
@@ -509,20 +523,22 @@ window.MenuTab = (() => {
     } else if (sys.key === "tariff") {
       extraVars = {
         ...extraVars,
-        tariff: tariffs[0] || "Стандарт",
-        about: "30 дн. · безлимит · устройств: 3",
+        tariff: tariffs[0] || "✨ Shine VPN",
+        about: "30 дн. · безлимит · устройств: 2",
         term: "30 дн.",
-        limits: "безлимит · устройств: 3",
+        limits: "безлимит · устройств: 2",
         traffic: "без лимита",
-        devices: "3",
+        devices: "2",
         speed: "",
-        price: "199 ₽",
+        price: "179 ₽",
         description: "Быстрый доступ для телефона и ПК",
         question: texts.pickTerm || "На какой срок?",
       };
       rows = [
-        [sysButton("term", "1 месяц · 199 ₽")],
-        [sysButton("term", "3 месяца · 499 ₽")],
+        [sysButton("term:30", "1 месяц · 179 ₽", {}, "term")],
+        [sysButton("term:90", "3 месяца · 449 ₽", {}, "term")],
+        [sysButton("term:180", "6 месяцев · 799 ₽", {}, "term")],
+        [sysButton("term:365", "12 месяцев · 1 399 ₽", {}, "term")],
         backRow,
       ];
     } else if (sys.key === "traffic") {
@@ -551,7 +567,8 @@ window.MenuTab = (() => {
         term: texts.deviceKeep || "Устройство останется и при продлении: продление будет дороже на его цену.",
         left: (texts.deviceLeft || "Можно докупить ещё: %d.").replace("%d", "2"),
         left_num: "2",
-        price: "99 ₽",
+        short_warn: (texts.deviceShortWarn || "⚠️ До конца подписки осталось %s — доп. устройство действует только до её окончания. Выгоднее сначала продлить подписку, а потом докупить слот.").replace("%s", "4 дня"),
+        price: "89 ₽",
         question: texts.payHow || "Как оплатить?",
       };
       const cardLbl = (texts.payCard || "💳 Картой или СБП — %s").replace("%s", "99 ₽");
@@ -559,6 +576,33 @@ window.MenuTab = (() => {
       rows = [
         [sysButton("pay_card", cardLbl, {}, "pay")],
         [sysButton("pay_stars", starsLbl, {}, "pay")],
+        backRow,
+      ];
+    } else if (sys.key === "referral") {
+      const ref = (settingsDraft && settingsDraft.referral) || {};
+      const botUser = ref.bot_username || "yourvpn_bot";
+      const isBal = ref.reward_mode === "balance";
+      const rewardStr = isBal
+        ? (ref.balance_kind === "percent" ? ((ref.balance_percent || 15) + "%") : ((ref.balance_rub || 50) + " ₽"))
+        : ("+" + (ref.reward_days || 7) + " дней");
+      const friendStr = isBal
+        ? (ref.friend_balance_rub > 0 ? ("+" + ref.friend_balance_rub + " ₽") : "")
+        : (ref.friend_bonus_days > 0 ? ("+" + ref.friend_bonus_days + " дней") : "");
+      extraVars = {
+        ...extraVars,
+        ref_link: "https://t.me/" + botUser + "?start=ref_a7k9m2p4",
+        ref_code: "a7k9m2p4",
+        ref_invited: "5",
+        ref_paid: "3",
+        ref_earned: isBal ? "150 ₽" : "21 день",
+        ref_earned_days: "21 день",
+        ref_earned_rub: "150 ₽",
+        ref_reward: rewardStr,
+        friend_bonus: friendStr,
+      };
+      rows = [
+        [sysButton("ref_share", "📤 Поделиться с другом")],
+        [sysButton("copy", "📋 Скопировать ссылку")],
         backRow,
       ];
     }
@@ -904,6 +948,245 @@ window.MenuTab = (() => {
         el("small", { class: "muted", text: isMany ? "Пустые поля берут текст и медиа из «1 подписка»." : "Основной вид экрана." }));
     }
 
+    let shopSkipBlock = null;
+    if (sys.key === "shop") {
+      const skipCb = el("input", { type: "checkbox" });
+      skipCb.checked = !!settingsDraft.skip_single_tariff;
+      skipCb.onchange = () => {
+        settingsDraft.skip_single_tariff = skipCb.checked;
+        syncPreview();
+        onChange();
+      };
+      shopSkipBlock = el("div", { class: "subcard stack" },
+        el("label", { class: "switch" }, skipCb, el("span", { text: "Пропускать список тарифов, если в продаже 1 тариф" })),
+        el("small", { class: "muted", text: "Кнопки «Купить подписку» и «Продлить» сразу откроют выбор срока без лишнего клика, а «Назад» вернёт в главное меню." }));
+    }
+
+    let termHighlightBlock = null;
+    if (sys.key === "tariff") {
+      settingsDraft.look = settingsDraft.look || { on: false, strip_emoji: true, emoji: {}, icons: {}, library: [] };
+      settingsDraft.look.icons = settingsDraft.look.icons || {};
+      const styles = (view && view.styles) || ["", "primary", "success", "danger"];
+      const presetDays = [
+        ["30", "30 дн. (1 мес.)"],
+        ["90", "90 дн. (3 мес.)"],
+        ["180", "180 дн. (6 мес.)"],
+        ["365", "365 дн. (12 мес.)"],
+      ];
+      const termRows = el("div", { class: "icons-grid" });
+      const known = new Set(presetDays.map(([d]) => d));
+      const allDays = [...presetDays];
+      for (const k of Object.keys(settingsDraft.look.icons)) {
+        if (k.startsWith("term:")) {
+          const d = k.slice(5);
+          if (/^[0-9]{1,4}$/.test(d) && !known.has(d)) {
+            known.add(d);
+            allDays.push([d, d + " дн."]);
+          }
+        }
+      }
+      const addRow = (days, label) => {
+        const iconKey = "term:" + days;
+        const curIc = settingsDraft.look.icons[iconKey] || { id: "", style: "" };
+        const swatch = el("span", { class: "swatch " + (curIc.style || "") });
+        const styleSel = el("select", { title: "Цвет кнопки срока" });
+        for (const s of styles) {
+          styleSel.append(el("option", { value: s, text: STYLE_NAMES[s] || s }));
+        }
+        styleSel.value = curIc.style || "";
+        const updateIcon = (idVal, styleVal) => {
+          swatch.className = "swatch " + (styleVal || "");
+          if (idVal || styleVal) {
+            settingsDraft.look.icons[iconKey] = { id: idVal, style: styleVal };
+            if (!settingsDraft.look.on) settingsDraft.look.on = true;
+          } else {
+            delete settingsDraft.look.icons[iconKey];
+          }
+          syncPreview();
+          onChange();
+        };
+        const iconWrap = emojiInput(curIc.id || "", (val) => updateIcon(val, styleSel.value), "Иконка (пусто — как у «Срок тарифа»)");
+        styleSel.onchange = () => updateIcon((settingsDraft.look.icons[iconKey]?.id) || "", styleSel.value);
+        termRows.append(el("div", { class: "sys-btn-row" },
+          el("div", { class: "row between wrap" }, el("b", { class: "small", text: label }), el("code", { class: "small muted", text: iconKey })),
+          el("div", { class: "sys-btn-controls" }, iconWrap, el("div", { class: "row" }, swatch, styleSel))));
+      };
+      for (const [d, lbl] of allDays) addRow(d, lbl);
+
+      const customDaysIn = el("input", { type: "number", min: "0", max: "9999", step: "1", placeholder: "Напр. 60", style: "width:110px" });
+      const addCustomBtn = el("button", {
+        type: "button",
+        class: "btn tiny",
+        text: "+ Добавить срок (дней)",
+        onclick: () => {
+          const val = String(Math.trunc(Number(customDaysIn.value)));
+          if (!/^[0-9]{1,4}$/.test(val) || known.has(val)) return;
+          known.add(val);
+          addRow(val, val + " дн.");
+          customDaysIn.value = "";
+        },
+      });
+      termHighlightBlock = el("div", { class: "subcard stack" },
+        el("b", { text: "Подсветка конкретного срока (цвет и иконка)" }),
+        el("small", { class: "muted", text: "Выделите самый выгодный срок (например, 90 дней зелёным). Если иконка пустая, подставится общая иконка «Срок тарифа»." }),
+        termRows,
+        el("div", { class: "row wrap" }, customDaysIn, addCustomBtn));
+    }
+
+    let referralBlock = null;
+    if (sys.key === "referral") {
+      settingsDraft.referral = settingsDraft.referral || {
+        enabled: false, bot_username: "", reward_mode: "days", reward_days: 7, term_days: {},
+        friend_bonus_days: 0, balance_kind: "fixed", balance_rub: 50, balance_percent: 15,
+        friend_balance_rub: 0, on_renew: false, min_amount_rub: 50, min_amount_stars: 0,
+        tariffs: [], max_rewards: 0, revive_expired: true, share_text: "", inviter_notify_text: "", friend_notify_text: "",
+      };
+      const ref = settingsDraft.referral;
+      const v3Info = (view && view.v3) || {};
+      const sum = (view && view.referral_summary) || {};
+      const isBal = ref.reward_mode === "balance";
+
+      const enCb = el("input", { type: "checkbox" });
+      enCb.checked = !!ref.enabled;
+      enCb.onchange = () => { ref.enabled = enCb.checked; syncPreview(); onChange(); renderEditor(); };
+
+      const botUserIn = el("input", { type: "text", maxlength: "33", spellcheck: "false", value: ref.bot_username || "", placeholder: "авто (через Telegram) или shinevpnrobot" });
+      botUserIn.oninput = () => { ref.bot_username = botUserIn.value.trim().replace(/^@+/, ""); syncPreview(); onChange(); };
+
+      const modeSel = el("select");
+      modeSel.append(
+        el("option", { value: "days", text: "Бонусные дни к подписке (users:grant)" }),
+        el("option", { value: "balance", text: "Деньги на внутренний баланс Mikan (balance:credit)" }),
+      );
+      modeSel.value = isBal ? "balance" : "days";
+      modeSel.onchange = () => { ref.reward_mode = modeSel.value; syncPreview(); onChange(); renderEditor(); };
+
+      const scopeWarn = (!isBal && !v3Info.users_grant_ready)
+        ? el("div", { class: "banner warn small", text: "Для начисления дней выдайте этому аддону в Mikan опциональное право users:grant (и users:read для всех)." })
+        : (isBal && !v3Info.balance_credit_ready)
+          ? el("div", { class: "banner warn small", text: "Для начисления на баланс выдайте этому аддону в Mikan опциональное право balance:credit." })
+          : el("div", { class: "muted small", text: isBal ? "✅ Право balance:credit выдано." : "✅ Право users:grant выдано." });
+
+      const statsLine = el("div", { class: "row wrap small" },
+        el("span", { class: "badge", text: "Приглашающих: " + (sum.inviters || 0) }),
+        el("span", { class: "badge", text: "Переходов: " + (sum.invited || 0) }),
+        el("span", { class: "badge good", text: "Оплат: " + (sum.paid || 0) }),
+        sum.earned_days ? el("span", { class: "badge accent", text: "Выдано дней: " + sum.earned_days }) : null,
+        sum.earned_minor ? el("span", { class: "badge accent", text: "Начислено: " + Math.round(sum.earned_minor / 100) + " ₽" }) : null);
+
+      let modeFields = null;
+      if (!isBal) {
+        const daysIn = el("input", { type: "number", min: "0", max: "365", step: "1", value: String(ref.reward_days ?? 7) });
+        daysIn.oninput = () => { ref.reward_days = Math.max(0, Math.min(365, Math.trunc(Number(daysIn.value) || 0))); syncPreview(); onChange(); };
+
+        const friendDaysIn = el("input", { type: "number", min: "0", max: "365", step: "1", value: String(ref.friend_bonus_days || 0) });
+        friendDaysIn.oninput = () => { ref.friend_bonus_days = Math.max(0, Math.min(365, Math.trunc(Number(friendDaysIn.value) || 0))); syncPreview(); onChange(); };
+
+        const reviveCb = el("input", { type: "checkbox" });
+        reviveCb.checked = ref.revive_expired !== false;
+        reviveCb.onchange = () => { ref.revive_expired = reviveCb.checked; onChange(); };
+
+        ref.term_days = ref.term_days || {};
+        const termGrid = el("div", { class: "grid-2 gap-top-sm" });
+        for (const [dKey, dLbl] of [["30", "Друг оплатил 30 дн. (1 мес.)"], ["90", "Друг оплатил 90 дн. (3 мес.)"], ["180", "Друг оплатил 180 дн. (6 мес.)"], ["365", "Друг оплатил 365 дн. (12 мес.)"]]) {
+          const ti = el("input", { type: "number", min: "0", max: "365", step: "1", placeholder: "как базовая (" + (ref.reward_days || 0) + ")", value: ref.term_days[dKey] ? String(ref.term_days[dKey]) : "" });
+          ti.oninput = () => {
+            const v = Math.max(0, Math.min(365, Math.trunc(Number(ti.value) || 0)));
+            if (v > 0) ref.term_days[dKey] = v; else delete ref.term_days[dKey];
+            onChange();
+          };
+          termGrid.append(el("div", { class: "field" }, el("label", { class: "small", text: dLbl }), ti));
+        }
+
+        modeFields = el("div", { class: "stack" },
+          el("div", { class: "grid-2" },
+            el("div", { class: "field" }, el("label", { text: "Бонус пригласившему (дней)" }), daysIn),
+            el("div", { class: "field" }, el("label", { text: "Бонус другу за 1-ю оплату (дней, 0 — выкл)" }), friendDaysIn)),
+          el("label", { class: "switch" }, reviveCb, el("span", { text: "Оживлять истёкшую подписку пригласившего (если нет активной)" })),
+          el("details", {},
+            el("summary", { class: "small muted" }, "Разная награда по сроку оплаты друга (опционально)"),
+            termGrid));
+      } else {
+        const bKindSel = el("select");
+        bKindSel.append(
+          el("option", { value: "fixed", text: "Фиксированная сумма (₽)" }),
+          el("option", { value: "percent", text: "Процент от оплаты друга (%)" }),
+        );
+        bKindSel.value = ref.balance_kind === "percent" ? "percent" : "fixed";
+        bKindSel.onchange = () => { ref.balance_kind = bKindSel.value; syncPreview(); onChange(); renderEditor(); };
+
+        const rubIn = el("input", { type: "number", min: "0", max: "100000", step: "1", value: String(ref.balance_rub ?? 50) });
+        rubIn.oninput = () => { ref.balance_rub = Math.max(0, Math.min(100000, Math.trunc(Number(rubIn.value) || 0))); syncPreview(); onChange(); };
+
+        const pctIn = el("input", { type: "number", min: "0", max: "100", step: "1", value: String(ref.balance_percent || 15) });
+        pctIn.oninput = () => { ref.balance_percent = Math.max(0, Math.min(100, Math.trunc(Number(pctIn.value) || 0))); syncPreview(); onChange(); };
+
+        const fRubIn = el("input", { type: "number", min: "0", max: "100000", step: "1", value: String(ref.friend_balance_rub || 0) });
+        fRubIn.oninput = () => { ref.friend_balance_rub = Math.max(0, Math.min(100000, Math.trunc(Number(fRubIn.value) || 0))); syncPreview(); onChange(); };
+
+        modeFields = el("div", { class: "stack" },
+          el("div", { class: "grid-2" },
+            el("div", { class: "field" }, el("label", { text: "Расчёт бонуса" }), bKindSel),
+            ref.balance_kind === "percent"
+              ? el("div", { class: "field" }, el("label", { text: "Процент пригласившему (%)" }), pctIn)
+              : el("div", { class: "field" }, el("label", { text: "Сумма пригласившему (₽)" }), rubIn)),
+          el("div", { class: "grid-2" },
+            ref.balance_kind === "percent"
+              ? el("div", { class: "field" }, el("label", { text: "Фикс при оплате Stars (₽, опц.)" }), rubIn)
+              : null,
+            el("div", { class: "field" }, el("label", { text: "Бонус другу на баланс (₽, 0 — выкл)" }), fRubIn)));
+      }
+
+      const renewCb = el("input", { type: "checkbox" });
+      renewCb.checked = !!ref.on_renew;
+      renewCb.onchange = () => { ref.on_renew = renewCb.checked; onChange(); };
+
+      const minRubIn = el("input", { type: "number", min: "0", max: "100000", step: "1", value: String(ref.min_amount_rub ?? 50) });
+      minRubIn.oninput = () => { ref.min_amount_rub = Math.max(0, Math.min(100000, Math.trunc(Number(minRubIn.value) || 0))); onChange(); };
+
+      const minStarsIn = el("input", { type: "number", min: "0", max: "100000", step: "1", value: String(ref.min_amount_stars || 0) });
+      minStarsIn.oninput = () => { ref.min_amount_stars = Math.max(0, Math.min(100000, Math.trunc(Number(minStarsIn.value) || 0))); onChange(); };
+
+      const maxRewIn = el("input", { type: "number", min: "0", max: "100000", step: "1", value: String(ref.max_rewards || 0) });
+      maxRewIn.oninput = () => { ref.max_rewards = Math.max(0, Math.min(100000, Math.trunc(Number(maxRewIn.value) || 0))); onChange(); };
+
+      const shareIn = el("input", { type: "text", maxlength: "500", value: ref.share_text || "", placeholder: "Попробуй наш VPN — быстрый и стабильный!" });
+      shareIn.oninput = () => { ref.share_text = shareIn.value; onChange(); };
+
+      const invNotifyIn = el("textarea", { rows: "2", maxlength: "2000", placeholder: "Пусто — стандартное «🎉 Твой друг оплатил подписку — добавлено {reward}!»" });
+      invNotifyIn.value = ref.inviter_notify_text || "";
+      invNotifyIn.oninput = () => { ref.inviter_notify_text = invNotifyIn.value; onChange(); };
+
+      const frNotifyIn = el("textarea", { rows: "2", maxlength: "2000", placeholder: "Пусто — стандартное «🎁 Бонус по приглашению друга: {reward}!»" });
+      frNotifyIn.value = ref.friend_notify_text || "";
+      frNotifyIn.oninput = () => { ref.friend_notify_text = frNotifyIn.value; onChange(); };
+
+      referralBlock = el("div", { class: "subcard stack" },
+        el("div", { class: "row between wrap" },
+          el("b", { text: "Настройки реферальной программы" }),
+          el("label", { class: "switch" }, enCb, el("span", { text: "Включена" }))),
+        statsLine,
+        scopeWarn,
+        el("div", { class: "grid-2" },
+          el("div", { class: "field" }, el("label", { text: "Тип награды" }), modeSel),
+          el("div", { class: "field" }, el("label", { text: "@username бота для ссылки" }), botUserIn)),
+        modeFields,
+        el("label", { class: "switch" }, renewCb, el("span", { text: "Начислять также за продления друга (иначе — только 1-я покупка)" })),
+        el("div", { class: "grid-3" },
+          el("div", { class: "field" }, el("label", { class: "small", text: "Мин. оплата (₽)" }), minRubIn),
+          el("div", { class: "field" }, el("label", { class: "small", text: "Мин. оплата (Stars)" }), minStarsIn),
+          el("div", { class: "field" }, el("label", { class: "small", text: "Лимит наград на чел. (0 — ∞)" }), maxRewIn)),
+        el("div", { class: "field" },
+          el("label", { class: "small", text: "Только за тарифы (пусто — любые платные)" }),
+          tariffChips(ref.tariffs || [], (view && view.tariffs) || [], (sel) => { ref.tariffs = sel; onChange(); })),
+        el("details", {},
+          el("summary", { class: "small muted" }, "Тексты кнопки «Поделиться» и уведомлений о бонусе"),
+          el("div", { class: "stack gap-top-sm" },
+            el("div", { class: "field" }, el("label", { class: "small", text: "Текст для кнопки «Поделиться с другом»" }), shareIn),
+            el("div", { class: "field" }, el("label", { class: "small", text: "Уведомление пригласившему ({reward} {days} {amount} {brand} {first_name})" }), invNotifyIn),
+            el("div", { class: "field" }, el("label", { class: "small", text: "Уведомление другу ({reward} {days} {amount} {brand} {first_name})" }), frNotifyIn))));
+    }
+
     let deviceVisBlock = null;
     if (sys.key === "device") {
       const subCb = el("input", { type: "checkbox" });
@@ -1026,6 +1309,8 @@ window.MenuTab = (() => {
         el("div", { class: "row wrap" }, baseBtn, resetBtn)),
       el("div", { class: "stack gap-top" },
         mergeBlock,
+        shopSkipBlock,
+        referralBlock,
         deviceVisBlock,
         variantBar,
         el("div", { class: "field" },
@@ -1036,6 +1321,7 @@ window.MenuTab = (() => {
         itemBlock,
         mediaEditor(mediaHolder, syncMedia),
         buttonsBlock,
+        termHighlightBlock,
         phrasesBlock)));
   }
 

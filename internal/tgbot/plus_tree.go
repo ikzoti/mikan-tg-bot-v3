@@ -29,6 +29,7 @@ type Extras struct {
 	Users      *plus.Users
 	Broadcasts *plus.Broadcasts
 	Stats      *plus.Stats
+	Referrals  *plus.Referrals
 }
 
 func (b *Bot) PlusExtras(e Extras) {
@@ -411,6 +412,11 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 			return btn, false
 		}
 		code = "bl"
+	case "referral":
+		if !fresh && !b.referralEnabled() {
+			return btn, false
+		}
+		code = "rf"
 	case "support":
 		sup := b.supportURL(ctx)
 		if sup == "" {

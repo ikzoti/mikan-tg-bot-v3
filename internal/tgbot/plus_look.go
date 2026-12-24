@@ -56,6 +56,8 @@ type ext struct {
 	refuse       string
 	mediaRefused time.Time
 	mediaRefuse  string
+	botUser      string
+	botUserAt    time.Time
 
 	texts     *words
 	textsOf   *plus.Settings
@@ -300,7 +302,7 @@ func dressButton(btn map[string]any, primary, fallback string, set *plus.Setting
 
 var codeKeys = map[string]string{
 	"m": "home", "s": "sub", "d": "devices", "dp": "devices", "c": "connect", "qr": "qr", "r": "renew", "ru": "renew", "w": "subs",
-	"b": "buy", "tr": "trial", "fp": "free", "bl": "balance", "bt": "topup", "bx": "cancel",
+	"b": "buy", "tr": "trial", "fp": "free", "bl": "balance", "bt": "topup", "bx": "cancel", "rf": "referral",
 	"x": "traffic", "xu": "traffic", "xk": "package",
 	"e": "buy_device", "ep": "pay",
 	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",
@@ -370,8 +372,8 @@ func (lc *lookCtx) keys(btn map[string]any) (string, string) {
 		case "p":
 			return "page:" + arg, ""
 		case "t", "tn":
-			if strings.Contains(arg, ".") {
-				return "term", ""
+			if _, days, ok := strings.Cut(arg, "."); ok && days != "" {
+				return "term:" + days, "term"
 			}
 			return "tariff", ""
 		case "ep", "py", "pn", "tp", "xp":
@@ -387,6 +389,8 @@ func (lc *lookCtx) keys(btn map[string]any) (string, string) {
 		switch {
 		case u == lc.support:
 			return "support", ""
+		case strings.HasPrefix(u, "https://t.me/share/url?"):
+			return "ref_share", ""
 		case lc.urls[u] != "":
 			return "btn:" + lc.urls[u], ""
 		case payPrefix != "" && strings.HasPrefix(text, payPrefix):

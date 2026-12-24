@@ -25,6 +25,9 @@ type Sub struct {
 	TariffName string     `json:"tariff_name"`
 	ExpiresAt  *time.Time `json:"expires_at"`
 	TgID       *int64     `json:"tg_id"`
+	Account    string     `json:"account,omitempty"`
+	UsedBytes  int64      `json:"used_bytes,omitempty"`
+	OnlineAt   *time.Time `json:"online_at,omitempty"`
 }
 
 func (s Sub) Works() bool {
@@ -80,6 +83,16 @@ type rawUser struct {
 	} `json:"telegram"`
 	TgID       *int64 `json:"tg_id"`
 	TelegramID *int64 `json:"telegram_id"`
+	Account    string `json:"account"`
+	UsedUp     int64  `json:"used_up"`
+	UsedDown   int64  `json:"used_down"`
+	TotalUp    int64  `json:"total_up"`
+	TotalDown  int64  `json:"total_down"`
+	Used       int64  `json:"used"`
+	Traffic    *struct {
+		Used int64 `json:"used"`
+	} `json:"traffic"`
+	OnlineAt *time.Time `json:"online_at"`
 }
 
 func (r rawUser) toSub(tariffByID map[int64]string) Sub {
@@ -111,6 +124,10 @@ func (r rawUser) toSub(tariffByID map[int64]string) Sub {
 	if tname == "" && r.TariffID != nil && tariffByID != nil {
 		tname = tariffByID[*r.TariffID]
 	}
+	used := max(r.UsedUp+r.UsedDown, r.TotalUp+r.TotalDown, r.Used)
+	if r.Traffic != nil && r.Traffic.Used > used {
+		used = r.Traffic.Used
+	}
 	return Sub{
 		ID:         r.ID,
 		Name:       name,
@@ -119,6 +136,9 @@ func (r rawUser) toSub(tariffByID map[int64]string) Sub {
 		TariffName: tname,
 		ExpiresAt:  r.ExpiresAt,
 		TgID:       tg,
+		Account:    strings.TrimSpace(r.Account),
+		UsedBytes:  used,
+		OnlineAt:   r.OnlineAt,
 	}
 }
 

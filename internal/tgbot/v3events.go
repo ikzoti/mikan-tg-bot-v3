@@ -31,6 +31,9 @@ func (b *Bot) HandleNotice(ctx context.Context, id int64, n v3.BotNotice) error 
 				rec.RememberInteraction(n.TgID, n.Account, n.Interaction, 10*time.Minute)
 			}
 		}
+		if n.Account != "" && b.x != nil && b.x.e.Referrals != nil {
+			b.x.e.Referrals.RecordAccount(n.TgID, n.Account)
+		}
 	}
 	// Handle panel-confirmed unlink responses without duplicating the panel's confirmation text
 	// (matches official Mikan v0.5.4.0 telegrambot.ofUnlink).
@@ -74,6 +77,14 @@ func (b *Bot) HandleNotice(ctx context.Context, id int64, n v3.BotNotice) error 
 				ID: id, Type: events.PaymentPaid, At: b.d.Now(),
 				UserID: u.ID, TgID: n.TgID, Data: rawData,
 			}, u)
+			if p.Kind == "new" || p.Created {
+				b.scheduleNotConnected(ctx, n.TgID, u, b.d.Now())
+			}
+			termDays, _ := strconv.ParseInt(n.VarString("term_days"), 10, 64)
+			if termDays <= 0 {
+				termDays, _ = strconv.ParseInt(n.VarString("days"), 10, 64)
+			}
+			b.processReferralReward(ctx, id, n.TgID, p, u, termDays)
 		} else {
 			b.refunded(ctx, n.TgID, p, u)
 		}
@@ -218,6 +229,26 @@ func (b *Bot) markNoticeTold(id int64) {
 func (b *Bot) HandleV3Event(ctx context.Context, v3Client *v3.Client, ev v3.EventEnvelope) error {
 	if b.x == nil || b.x.e.Auto == nil {
 		return nil
+	}
+	if (ev.Type == "trial.started" || ev.Type == "user.created") && ev.Subject.TgID != 0 && ev.Subject.User != 0 {
+		evCtx := WithTgID(ctx, ev.Subject.TgID)
+		u := db.User{ID: ev.Subject.User}
+		if fetched, err := b.d.Backend.User(evCtx, ev.Subject.User); err == nil && fetched.ID != 0 {
+			u = fetched
+		} else if b.x.e.Users != nil {
+			if sub, err := b.x.e.Users.One(ctx, ev.Subject.User); err == nil && sub.ID != 0 {
+				u.Name = sub.Name
+				if sub.TariffID != nil {
+					u.TariffID = sql.NullInt64{Int64: *sub.TariffID, Valid: true}
+				}
+				u.UsedDown = sub.UsedBytes
+			}
+		}
+		at := ev.At
+		if at.IsZero() {
+			at = b.d.Now()
+		}
+		b.scheduleNotConnected(evCtx, ev.Subject.TgID, u, at)
 	}
 	rule, ok := b.x.e.Auto.Get().Hooks[ev.Type]
 	if !ok || !rule.On {

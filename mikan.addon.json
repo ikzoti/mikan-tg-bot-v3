@@ -1,7 +1,7 @@
 {
   "manifest": 3,
   "ref": "ikzoti/mikan-tg-bot-v3",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "name": {
     "ru": "Telegram-бот подписчиков (v3)",
     "en": "Telegram Subscribers Bot (v3)"
@@ -182,6 +182,30 @@
         "ru": "Отправлять уведомления при привязке или отвязке устройства",
         "en": "Send notifications when a device is bound or unbound"
       }
+    },
+    {
+      "scope": "users:grant",
+      "objects": "all",
+      "optional": true,
+      "limits": {
+        "days_per_day": 365
+      },
+      "why": {
+        "ru": "Начислять бонусные дни по реферальной программе пригласившему и другу после оплаты",
+        "en": "Grant referral bonus days to inviters and friends after a paid subscription"
+      }
+    },
+    {
+      "scope": "balance:credit",
+      "objects": "contacts",
+      "optional": true,
+      "limits": {
+        "credit_minor_per_day": 500000
+      },
+      "why": {
+        "ru": "Начислять реферальные бонусы на внутренний баланс Mikan после оплаты друга",
+        "en": "Credit referral bonuses to the Mikan account balance after a friend's payment"
+      }
     }
   ],
   "settings": {
@@ -251,7 +275,7 @@
       ]
     },
     "ui": {
-      "bundle": "sha256:8ab8c3a02484c083f5628d0dc017735775d0c9e82265a0e566228d6b4e2769ee",
+      "bundle": "sha256:0aaf494a1d635fb3ea60cb1537b06fa8ef749c1a00681a8d773840eaf3139d42",
       "pages": [
         {
           "id": "settings",

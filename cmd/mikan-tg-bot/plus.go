@@ -24,6 +24,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		Users:      plus.NewUsers(a.v3, a.log),
 		Broadcasts: plus.NewBroadcasts(kv),
 		Stats:      plus.NewStats(kv, a.log, time.Now),
+		Referrals:  plus.NewReferrals(kv, a.log, time.Now),
 	}
 	a.bot.PlusExtras(ex)
 
@@ -47,6 +48,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		Jobs:            ex.Broadcasts,
 		Vars:            tgbot.Vars,
 		Stats:           ex.Stats,
+		Referrals:       ex.Referrals,
 		BuiltinDefaults: a.bot.BuiltinDefaults,
 		PanelNotify:     a.bot.PanelNotify,
 		Brand:           a.backend.Brand,
@@ -134,6 +136,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		ex.Auto.Run,
 		ex.Chats.Run,
 		ex.Stats.Run,
+		ex.Referrals.Run,
 		a.bot.AutoRun,
 		a.bot.BroadcastRun,
 		func(ctx context.Context) {

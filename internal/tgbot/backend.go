@@ -208,6 +208,14 @@ type LinkLimitProvider interface {
 	SubscriptionsMax(ctx context.Context) int
 }
 
+// ReferralGranter is implemented by V3Backend to grant referral bonus days or balance credits.
+type ReferralGranter interface {
+	ExtendUser(ctx context.Context, userID, days int64, idempotencyKey string) error
+	CreditBalance(ctx context.Context, account string, minor int64, currency, reason, idempotencyKey string) error
+	AccountHandle(tgID int64) string
+	HasScope(scope string) bool
+}
+
 // AccountBalance describes a subscriber's balance state in Mikan v3.
 type AccountBalance struct {
 	Enabled  bool

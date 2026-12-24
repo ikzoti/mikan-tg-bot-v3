@@ -283,6 +283,53 @@ func (b *Bot) autoEvent(ctx context.Context, e events.Event, u db.User) (replace
 	return replace
 }
 
+func (b *Bot) scheduleNotConnected(ctx context.Context, tgID int64, u db.User, at time.Time) {
+	if b.x == nil || b.x.e.Auto == nil || b.x.e.Chats == nil || tgID == 0 || u.ID == 0 {
+		return
+	}
+	rules := b.x.e.Auto.Get().Rules
+	if len(rules) == 0 {
+		return
+	}
+	chats := b.x.e.Chats
+	now := b.d.Now()
+	tariffLoaded := false
+	tariffName := ""
+	for _, r := range rules {
+		if !r.On || r.Trigger != "not_connected" {
+			continue
+		}
+		if !at.IsZero() && at.Unix() < r.Created {
+			continue
+		}
+		if len(r.Tariffs) > 0 {
+			if !tariffLoaded {
+				tariffName = b.tariffName(ctx, u.TariffID.Int64, u.TariffID.Valid)
+				tariffLoaded = true
+			}
+			if !slices.Contains(r.Tariffs, tariffName) {
+				continue
+			}
+		}
+		key := r.ID + ":" + strconv.FormatInt(u.ID, 10)
+		if chats.Sent(tgID, key) != 0 {
+			continue
+		}
+		chats.MarkSent(tgID, key, now.Unix())
+		if r.Delay > 0 {
+			dueAt := now.Add(time.Duration(r.Delay) * time.Minute).Unix()
+			chats.AddDue(tgID, plus.Due{Rule: r.ID, At: dueAt, OrigAt: dueAt, User: u.ID})
+			continue
+		}
+		if u.UsedUp+u.UsedDown > 0 || u.TotalUp+u.TotalDown > 0 || u.OnlineAt.Valid {
+			continue
+		}
+		pm := b.prepareMsg(ctx, r.Message, "r."+r.ID)
+		pm.subject = u.ID
+		b.queueAdmin(tgID, pm, b.autoVars(ctx, wordsFor(b.config(ctx).Lang), pm.brand, tgID, &u, nil), true, "notice", nil)
+	}
+}
+
 func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 	var sub *plus.Sub
 	if it.User != 0 && b.x.e.Users != nil {
@@ -295,6 +342,10 @@ func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 		case errors.Is(err, plus.ErrNoUsersAll):
 			if r.Trigger == "expired" || r.Trigger == "expiring" {
 				b.x.auto.warn(b.d.Log, "auto: delayed term message needs panel subscriber list")
+				return
+			}
+			if r.Trigger == "not_connected" {
+				b.x.auto.warn(b.d.Log, "auto: «не подключился (0 байт)» needs panel subscriber list")
 				return
 			}
 		default:
@@ -315,6 +366,15 @@ func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 				User:   it.User,
 				Event:  it.Event,
 			})
+			return
+		}
+	}
+	if r.Trigger == "not_connected" {
+		if sub == nil {
+			// Never send a "not connected" prompt without confirming 0 bytes on a live subscription.
+			return
+		}
+		if !sub.Works() || sub.UsedBytes > 0 || sub.OnlineAt != nil {
 			return
 		}
 	}

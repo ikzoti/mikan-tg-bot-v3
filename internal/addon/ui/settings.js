@@ -24,6 +24,12 @@
     for (const [k, m] of Object.entries(s.screen_media || {})) {
       if (m && m.kind) screenMedia[k] = { kind: String(m.kind).trim(), source: String(m.source || "").trim() };
     }
+    const ref = s.referral || {};
+    const refTermDays = {};
+    for (const [k, v] of Object.entries(ref.term_days || {})) {
+      const n = Math.trunc(Number(v));
+      if (/^[0-9]{1,4}$/.test(String(k)) && n > 0) refTermDays[String(k)] = n;
+    }
     return {
       look: {
         on: !!look.on,
@@ -43,8 +49,30 @@
       texts: s.texts || {},
       screen_media: screenMedia,
       subs_in_sub: !!s.subs_in_sub,
+      skip_single_tariff: !!s.skip_single_tariff,
       hide_buy_device_sub: !!s.hide_buy_device_sub,
       hide_buy_device_devs: !!s.hide_buy_device_devs,
+      referral: {
+        enabled: !!ref.enabled,
+        bot_username: String(ref.bot_username || "").trim().replace(/^@+/, ""),
+        reward_mode: ref.reward_mode === "balance" ? "balance" : "days",
+        reward_days: Math.max(0, Math.trunc(Number(ref.reward_days ?? 7)) || 0),
+        term_days: refTermDays,
+        friend_bonus_days: Math.max(0, Math.trunc(Number(ref.friend_bonus_days)) || 0),
+        balance_kind: ref.balance_kind === "percent" ? "percent" : "fixed",
+        balance_rub: Math.max(0, Math.trunc(Number(ref.balance_rub ?? 50)) || 0),
+        balance_percent: Math.max(0, Math.min(100, Math.trunc(Number(ref.balance_percent)) || 0)),
+        friend_balance_rub: Math.max(0, Math.trunc(Number(ref.friend_balance_rub)) || 0),
+        on_renew: !!ref.on_renew,
+        min_amount_rub: Math.max(0, Math.trunc(Number(ref.min_amount_rub ?? 50)) || 0),
+        min_amount_stars: Math.max(0, Math.trunc(Number(ref.min_amount_stars)) || 0),
+        tariffs: Array.isArray(ref.tariffs) ? ref.tariffs.map((x) => String(x).trim()).filter(Boolean) : [],
+        max_rewards: Math.max(0, Math.trunc(Number(ref.max_rewards)) || 0),
+        revive_expired: ref.revive_expired === undefined ? true : !!ref.revive_expired,
+        share_text: String(ref.share_text || ""),
+        inviter_notify_text: String(ref.inviter_notify_text || ""),
+        friend_notify_text: String(ref.friend_notify_text || ""),
+      },
       test_chat: Math.trunc(Number(s.test_chat)) || 0,
     };
   }

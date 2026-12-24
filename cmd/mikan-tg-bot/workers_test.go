@@ -108,7 +108,7 @@ func TestWriteSelfCheck(t *testing.T) {
 		t.Fatalf("writeSelfCheck: %v", err)
 	}
 	got := buf.String()
-	want := `{"ref":"ikzoti/mikan-tg-bot-v3","version":"3.0.1","addon_api":">=3.0 <4"}` + "\n"
+	want := `{"ref":"ikzoti/mikan-tg-bot-v3","version":"` + version + `","addon_api":">=3.0 <4"}` + "\n"
 	if got != want {
 		t.Fatalf("self-check = %q, want %q", got, want)
 	}

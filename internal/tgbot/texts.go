@@ -56,7 +56,7 @@ type words struct {
 	refundedNew, refundedRenew, refundedPackage, refundedDevice, refundedGone string
 
 	// One more device.
-	buyDevice, deviceTitle, deviceNow, deviceKeep, deviceUntil, deviceLeft, payDevice, deviceGone, paidDevice string
+	buyDevice, deviceTitle, deviceNow, deviceKeep, deviceUntil, deviceLeft, deviceShortWarn, payDevice, deviceGone, paidDevice string
 
 	// Balance and top-up (Mikan v3).
 	payBalance, balanceLow, balanceOff, balanceBtn, balanceTitle, balanceHint          string
@@ -164,8 +164,9 @@ var ru = words{
 	deviceTitle: "Ещё одно устройство для подписки «%s»",
 	deviceNow:   "Сейчас устройств: %d, станет %d.",
 	deviceKeep:  "Устройство останется и при продлении: продление будет дороже на его цену.",
-	deviceUntil: "Устройство действует до конца срока: %s.",
-	deviceLeft:  "Можно докупить ещё: %d.",
+	deviceUntil:     "Устройство действует до конца срока: %s.",
+	deviceLeft:      "Можно докупить ещё: %d.",
+	deviceShortWarn: "⚠️ До конца подписки осталось %s — доп. устройство действует только до её окончания. Выгоднее сначала продлить подписку, а потом докупить слот.",
 	payDevice:   "устройство добавится",
 	deviceGone:  "Докупить устройство сейчас нельзя.",
 	paidDevice:  "✅ Оплата получена — к подписке «%s» добавлено устройство, теперь их %d.",
@@ -302,8 +303,9 @@ var en = words{
 	deviceTitle: "One more device for subscription “%s”",
 	deviceNow:   "Devices now: %d, then %d.",
 	deviceKeep:  "The device stays with renewals: they cost its price more.",
-	deviceUntil: "The device lasts until the term ends: %s.",
-	deviceLeft:  "You can buy %d more.",
+	deviceUntil:     "The device lasts until the term ends: %s.",
+	deviceLeft:      "You can buy %d more.",
+	deviceShortWarn: "⚠️ Only %s left on this subscription — the extra device ends with it. Renew first before adding a device.",
 	payDevice:   "the device is added",
 	deviceGone:  "One more device cannot be bought now.",
 	paidDevice:  "✅ Payment received — a device is added to subscription “%s”, %d in all now.",

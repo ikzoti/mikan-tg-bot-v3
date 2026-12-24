@@ -173,6 +173,11 @@ func (b *Bot) onMessage(ctx context.Context, m *tgate.Message, mikan *tgate.Mika
 	switch {
 	case mikan != nil && mikan.Link != nil:
 		notice = b.v3LinkNotice(ctx, w, mikan.Link)
+	case strings.HasPrefix(text, "/start ref_"):
+		refCode := strings.TrimSpace(strings.TrimPrefix(text, "/start ref_"))
+		if refCode != "" {
+			notice = b.handleReferralStart(ctx, w, chat, refCode)
+		}
 	case strings.HasPrefix(text, "/start c_"):
 		campaign := strings.TrimSpace(strings.TrimPrefix(text, "/start "))
 		if tagger, ok := b.d.Backend.(CampaignTagger); ok && campaign != "" {

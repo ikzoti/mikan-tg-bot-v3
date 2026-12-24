@@ -65,6 +65,7 @@ type Deps struct {
 	Jobs            *plus.Broadcasts
 	Vars            any
 	Stats           *plus.Stats
+	Referrals       *plus.Referrals
 	BuiltinDefaults func(ctx context.Context) map[string]string
 	PanelNotify     func(ctx context.Context) map[string]bool
 	Brand           func(ctx context.Context) string
@@ -263,6 +264,8 @@ type v3RuntimeView struct {
 	GrantedChats        []v3.GrantedChat `json:"granted_chats"`
 	AlertsReady         bool             `json:"alerts_ready"`
 	UsersAllReady       bool             `json:"users_all_ready"`
+	UsersGrantReady     bool             `json:"users_grant_ready"`
+	BalanceCreditReady  bool             `json:"balance_credit_ready"`
 	EventsReady         bool             `json:"events_ready"`
 	ButtonLookSupported bool             `json:"button_look_supported"`
 }
@@ -294,6 +297,7 @@ type statusView struct {
 	BuiltinDefaults  map[string]string     `json:"builtin_defaults"`
 	PanelNotify      map[string]bool       `json:"panel_notify"`
 	Stats            map[string]plus.Count `json:"stats"`
+	ReferralSummary  plus.RefSummary       `json:"referral_summary"`
 	Tariffs          []string              `json:"tariffs"`
 	GuardMetrics     guard.Metrics         `json:"guard_metrics"`
 }
@@ -353,6 +357,12 @@ func v3RuntimeInfo(c *v3.Client) v3RuntimeView {
 		if sg.Scope == "users:read" && sg.Objects == "all" {
 			v.UsersAllReady = true
 		}
+		if sg.Scope == "users:grant" {
+			v.UsersGrantReady = true
+		}
+		if sg.Scope == "balance:credit" {
+			v.BalanceCreditReady = true
+		}
 		if strings.HasPrefix(sg.Scope, "events.") {
 			v.EventsReady = true
 		}
@@ -405,6 +415,9 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		if _, at, err := d.Users.Snapshot(); err == nil {
 			v.SubscribersReady = !at.IsZero()
 		}
+	}
+	if d.Referrals != nil {
+		v.ReferralSummary = d.Referrals.Summary()
 	}
 
 	cacheHit := false

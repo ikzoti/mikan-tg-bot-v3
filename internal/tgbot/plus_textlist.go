@@ -101,6 +101,7 @@ var builtinTexts = []textField{
 	{key: "deviceKeep", group: "Покупка", title: "Устройство остаётся при продлении", field: func(w *words) *string { return &w.deviceKeep }},
 	{key: "deviceUntil", group: "Покупка", title: "Устройство действует до %s", field: func(w *words) *string { return &w.deviceUntil }},
 	{key: "deviceLeft", group: "Покупка", title: "Можно докупить ещё: %d", field: func(w *words) *string { return &w.deviceLeft }},
+	{key: "deviceShortWarn", group: "Покупка", title: "Предупреждение при остатке меньше 7 дн., %s — сколько осталось", field: func(w *words) *string { return &w.deviceShortWarn }},
 	{key: "payDevice", group: "Покупка", title: "…устройство добавится", field: func(w *words) *string { return &w.payDevice }},
 	{key: "deviceGone", group: "Покупка", title: "Докупить устройство нельзя", field: func(w *words) *string { return &w.deviceGone }},
 	{key: "paidDevice", group: "Покупка", title: "Оплачено устройство: %s — подписка, %d — стало устройств", field: func(w *words) *string { return &w.paidDevice }},

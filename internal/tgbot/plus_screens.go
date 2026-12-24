@@ -42,6 +42,7 @@ const (
 	tplTraffic     = "traffic.screen"
 	tplTrafficItem = "traffic.item"
 	tplDevice      = "device.screen"
+	tplReferral    = "referral.screen"
 )
 
 // lineHint is said of every template.
@@ -83,9 +84,12 @@ var screenTemplates = []screenTpl{
 	{tplTrafficItem, "Меню пакетов: как выглядит один пакет", "{package} {about} {size} {pool} {price}",
 		"{about} — «10 ГБ на основной трафик», {pool} — пул пакета, {price} — цена.",
 		"• **{package}** — {about}"},
-	{tplDevice, "«Докупить устройство» — экран", "{title} {name} {brand} {now} {limit} {next} {term} {left} {price} {question}",
-		"{now} — «Сейчас устройств: 3, станет 4.», {term} — срок действия, {left} — сколько ещё можно докупить, {question} — «Как оплатить?».",
-		"**{title}**\n\n{now}\n{term}\n{left}\n\n{question}"},
+	{tplDevice, "«Докупить устройство» — экран", "{title} {name} {brand} {now} {limit} {next} {term} {left} {left_num} {short_warn} {price} {question}",
+		"{now} — «Сейчас устройств: 3, станет 4.», {term} — срок действия, {left} — сколько ещё можно докупить, {short_warn} — предупреждение, если до конца подписки меньше 7 дней (и слот не сохраняется при продлении), {question} — «Как оплатить?».",
+		"**{title}**\n\n{now}\n{term}\n{left}\n\n{short_warn}\n\n{question}"},
+	{tplReferral, "«Пригласить друга» — реферальный экран", "{brand} {first_name} {ref_link} {ref_code} {ref_invited} {ref_paid} {ref_earned} {ref_earned_days} {ref_earned_rub} {ref_reward} {friend_bonus}",
+		"{ref_link} — персональная ссылка, {ref_reward} — награда пригласившему («+7 дней» или «50 ₽»), {friend_bonus} — бонус другу (пусто, если выключен), {ref_invited}/{ref_paid}/{ref_earned} — статистика.",
+		"**🎁 Пригласи друга**\n\nОтправь другу свою ссылку — когда он оплатит подписку, тебе начислится **{ref_reward}**.\nДруг тоже получит **{friend_bonus}** после первой оплаты.\n\n├ 👥 Перешли: **{ref_invited}**\n├ 💳 Оплатили: **{ref_paid}**\n└ ✨ Получено: **{ref_earned}**\n\nТвоя ссылка:\n`{ref_link}`"},
 }
 
 func templateBase(key string) string {
@@ -109,6 +113,12 @@ func (b *Bot) tpl(key string) string {
 // the Subscription screen ("s") instead of showing a separate "My subscriptions" button.
 func (b *Bot) subsInSub() bool {
 	return b.x != nil && b.x.set.Get().SubsInSub
+}
+
+// skipSingleTariff reports whether buy/renew should jump directly into the sole tariff's
+// term/payment screen when exactly one tariff is on sale.
+func (b *Bot) skipSingleTariff() bool {
+	return b.x != nil && b.x.set.Get().SkipSingleTariff
 }
 
 func (b *Bot) hideBuyDeviceSub() bool {

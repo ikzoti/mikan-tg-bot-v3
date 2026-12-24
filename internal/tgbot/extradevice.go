@@ -18,6 +18,8 @@ import (
 // Shop.DeviceInvoice). Callback data: e (or e:d when opened from Devices),
 // ep:<userID>:<provider> (or ep:<userID>:<provider>:d; legacy ep:<provider> still accepted).
 
+const deviceShortWarnWindow = 7 * 24 * time.Hour
+
 // deviceOffer returns the extra-device offer for subscription userID; ok is false when not offered.
 func (b *Bot) deviceOffer(ctx context.Context, userID int64) (billing.DeviceOffer, billing.Available, bool) {
 	o, av, ok, err := b.d.Backend.Shop().DeviceOfferFor(ctx, userID)
@@ -64,11 +66,17 @@ func (b *Bot) extraDevice(ctx context.Context, w *words, chat int64, u db.User, 
 		return html.EscapeString(w.deviceGone), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
 	termNote := ""
+	shortWarn := ""
 	switch {
 	case o.Keep:
 		termNote = w.deviceKeep
 	case o.Expiry.Valid:
-		termNote = fmt.Sprintf(w.deviceUntil, w.date(time.Unix(o.Expiry.Int64, 0).UTC()))
+		expTime := time.Unix(o.Expiry.Int64, 0).UTC()
+		termNote = fmt.Sprintf(w.deviceUntil, w.date(expTime))
+		if rem := expTime.Sub(b.d.Now()); rem > 0 && rem < deviceShortWarnWindow && w.deviceShortWarn != "" {
+			daysLeft := max(1, int((rem+24*time.Hour-time.Second)/(24*time.Hour)))
+			shortWarn = fmt.Sprintf(w.deviceShortWarn, w.days(daysLeft))
+		}
 	}
 	left := o.Max - o.Extra
 	leftNote := ""
@@ -88,7 +96,7 @@ func (b *Bot) extraDevice(ctx context.Context, w *words, chat int64, u db.User, 
 	}
 	kb := &tgate.Keyboard{InlineKeyboard: append(payRows, back)}
 
-	if text, ok := b.deviceScreenText(ctx, w, u, o, termNote, leftNote, left, notice); ok {
+	if text, ok := b.deviceScreenText(ctx, w, u, o, termNote, leftNote, shortWarn, left, notice); ok {
 		return text, kb
 	}
 	lines := []string{"<b>" + html.EscapeString(fmt.Sprintf(w.deviceTitle, u.Name)) + "</b>", "",
@@ -98,6 +106,9 @@ func (b *Bot) extraDevice(ctx context.Context, w *words, chat int64, u db.User, 
 	}
 	if leftNote != "" {
 		lines = append(lines, html.EscapeString(leftNote))
+	}
+	if shortWarn != "" {
+		lines = append(lines, "", html.EscapeString(shortWarn))
 	}
 	if notice != "" {
 		lines = append([]string{html.EscapeString(notice), ""}, lines...)
@@ -148,7 +159,7 @@ func (b *Bot) deviceInvoice(ctx context.Context, w *words, chat, userID int64, c
 	return text, &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: fmt.Sprintf(w.payButton, w.price(p.Amount, p.Currency)), URL: p.PayUrl}}, back}}
 }
 
-func (b *Bot) deviceScreenText(ctx context.Context, w *words, u db.User, o billing.DeviceOffer, termNote, leftNote string, left int64, notice string) (string, bool) {
+func (b *Bot) deviceScreenText(ctx context.Context, w *words, u db.User, o billing.DeviceOffer, termNote, leftNote, shortWarn string, left int64, notice string) (string, bool) {
 	tpl := b.tpl(tplDevice)
 	if tpl == "" {
 		return "", false
@@ -159,17 +170,18 @@ func (b *Bot) deviceScreenText(ctx context.Context, w *words, u db.User, o billi
 		leftNum = strconv.FormatInt(left, 10)
 	}
 	text := fillTemplate(tpl, map[string]string{
-		"title":    fmt.Sprintf(w.deviceTitle, u.Name),
-		"name":     u.Name,
-		"brand":    b.brand(ctx),
-		"now":      fmt.Sprintf(w.deviceNow, o.Limit, o.Limit+1),
-		"limit":    strconv.FormatInt(o.Limit, 10),
-		"next":     strconv.FormatInt(o.Limit+1, 10),
-		"term":     termNote,
-		"left":     leftNote,
-		"left_num": leftNum,
-		"price":    price,
-		"question": w.payHow,
+		"title":      fmt.Sprintf(w.deviceTitle, u.Name),
+		"name":       u.Name,
+		"brand":      b.brand(ctx),
+		"now":        fmt.Sprintf(w.deviceNow, o.Limit, o.Limit+1),
+		"limit":      strconv.FormatInt(o.Limit, 10),
+		"next":       strconv.FormatInt(o.Limit+1, 10),
+		"term":       termNote,
+		"left":       leftNote,
+		"left_num":   leftNum,
+		"short_warn": shortWarn,
+		"price":      price,
+		"question":   w.payHow,
 	}, nil)
 	return withNoticeHTML(notice, text), true
 }
