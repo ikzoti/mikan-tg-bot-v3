@@ -371,6 +371,11 @@ func (lc *lookCtx) keys(btn map[string]any) (string, string) {
 		switch cmd {
 		case "p":
 			return "page:" + arg, ""
+		case "rf":
+			if arg == "share" {
+				return "ref_share", ""
+			}
+			return "referral", ""
 		case "t", "tn":
 			if _, days, ok := strings.Cut(arg, "."); ok && days != "" {
 				return "term:" + days, "term"

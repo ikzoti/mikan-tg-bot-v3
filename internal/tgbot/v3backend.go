@@ -763,6 +763,14 @@ func (b *V3Backend) HasScope(scope string) bool {
 	return b.client != nil && b.client.HasScope(scope)
 }
 
+// SendAlert posts an admin alert via POST /api/v1/addon/alerts when alerts:send is granted.
+func (b *V3Backend) SendAlert(ctx context.Context, level, text, idempotencyKey string) error {
+	if b.client == nil || !b.client.HasScope("alerts:send") {
+		return nil
+	}
+	return b.client.SendAlert(ctx, level, text, idempotencyKey)
+}
+
 // ExtendUser adds bonus days to a subscription via POST /api/v1/users/{id}/extend (scope users:grant).
 func (b *V3Backend) ExtendUser(ctx context.Context, userID, days int64, idempotencyKey string) error {
 	if userID <= 0 || days <= 0 {

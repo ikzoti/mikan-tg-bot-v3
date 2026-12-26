@@ -102,13 +102,15 @@ func (b *Bot) autoTick(ctx context.Context) {
 		}
 		b.sendDue(ctx, r, it)
 	}
-	var own, ends []plus.Rule
+	var own, ends, traffic []plus.Rule
 	for _, r := range a.Rules {
 		switch {
 		case r.On && (r.Trigger == "start" || r.Trigger == "no_sub"):
 			own = append(own, r)
 		case r.On && (r.Trigger == "before_end" || r.Trigger == "after_end"):
 			ends = append(ends, r)
+		case r.On && r.Trigger == "traffic_pct":
+			traffic = append(traffic, r)
 		}
 	}
 	if len(own) > 0 {
@@ -117,6 +119,10 @@ func (b *Bot) autoTick(ctx context.Context) {
 	if len(ends) > 0 {
 		b.endTriggers(ctx, ends, now)
 	}
+	if len(traffic) > 0 {
+		b.trafficTriggers(ctx, traffic, now)
+	}
+	b.surveyTick(ctx, now)
 	b.x.auto.mu.Lock()
 	forget := now.Sub(b.x.auto.forgot) > 24*time.Hour
 	if forget {
@@ -551,6 +557,16 @@ func (b *Bot) msgVars(w *words, brand string, tg int64, sub *plus.Sub) map[strin
 			v["until"] = w.date(exp)
 			v["days"] = w.days(max(0, left))
 		}
+		if sub.UsedBytes > 0 || sub.EffectiveTrafficLimit() > 0 {
+			v["used"] = w.bytes(sub.UsedBytes)
+		}
+		if lim := sub.EffectiveTrafficLimit(); lim > 0 {
+			v["limit"] = w.bytes(lim)
+			v["left"] = w.bytes(max(int64(0), lim-sub.UsedBytes))
+		}
+		if pct, ok := sub.TrafficPercent(); ok {
+			v["traffic_pct"] = strconv.Itoa(pct)
+		}
 	}
 	return v
 }
@@ -601,6 +617,10 @@ var Vars = []struct {
 	{"tariff", "название тарифа"},
 	{"until", "дата окончания"},
 	{"days", "сколько дней осталось"},
+	{"used", "потраченный трафик"},
+	{"limit", "лимит трафика"},
+	{"left", "остаток трафика"},
+	{"traffic_pct", "процент расхода трафика (0–100)"},
 	{"link", "ссылка подписки"},
 	{"tg_id", "Telegram ID получателя"},
 }
@@ -632,6 +652,11 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 		if ch, ok := e.Chats.Get(tg); ok && ch.Blocked != 0 {
 			continue
 		}
+		snapHasActive := hasAnyWorkingSub(subs)
+		var (
+			freshSubsLoaded bool
+			freshSubs       []plus.Sub
+		)
 		for _, s := range subs {
 			if s.ExpiresAt == nil || b.x.auto.subBackoffActive(s.ID, now) {
 				continue
@@ -642,6 +667,9 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 				fresh   plus.Sub
 			)
 			for _, r := range rules {
+				if r.OnlyNoActive && snapHasActive {
+					continue
+				}
 				if !endDue(r, s, exp, t) {
 					continue
 				}
@@ -666,6 +694,20 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 				if !endDue(r, fresh, exp, t) {
 					continue
 				}
+				if r.OnlyNoActive {
+					if !freshSubsLoaded {
+						var ferr error
+						freshSubs, ferr = e.Users.FreshOfTg(ctx, tg)
+						if ferr != nil {
+							b.x.auto.markSubFailed(s.ID, now)
+							break
+						}
+						freshSubsLoaded = true
+					}
+					if hasAnyWorkingSub(freshSubs) {
+						continue
+					}
+				}
 				e.Chats.MarkSent(tg, key, exp)
 				pm, ok := prepared[r.ID]
 				if !ok {
@@ -679,8 +721,137 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 	}
 }
 
-func endDue(r plus.Rule, s plus.Sub, exp, t int64) bool {
+func (b *Bot) trafficTriggers(ctx context.Context, rules []plus.Rule, now time.Time) {
+	e := b.x.e
+	if e.Users == nil {
+		return
+	}
+	byTg, at, err := e.Users.Snapshot()
+	if err != nil || at.IsZero() {
+		b.x.auto.warn(b.d.Log, "auto: traffic triggers need panel subscriber list")
+		return
+	}
+	w := wordsFor(b.config(ctx).Lang)
+	prepared := map[string]adminMsg{}
+	for tg, subs := range byTg {
+		if ch, ok := e.Chats.Get(tg); ok && ch.Blocked != 0 {
+			continue
+		}
+		var (
+			freshSubsLoaded bool
+			freshSubs       []plus.Sub
+		)
+		for _, s := range subs {
+			if !s.Works() || b.x.auto.subBackoffActive(s.ID, now) {
+				continue
+			}
+			pct, hasLim := s.TrafficPercent()
+			if !hasLim {
+				continue
+			}
+			mark := int64(1)
+			if s.ExpiresAt != nil {
+				mark = s.ExpiresAt.Unix()
+			}
+			var (
+				fetched bool
+				fresh   plus.Sub
+			)
+			for _, r := range rules {
+				thresh := r.Threshold
+				if thresh <= 0 {
+					thresh = 80
+				}
+				if pct < thresh || !ruleMatchesSub(r, s) {
+					continue
+				}
+				if r.OnlyNoActive && hasOtherActivePaid(subs, s.ID) {
+					continue
+				}
+				key := r.ID + ":" + strconv.FormatInt(s.ID, 10)
+				if e.Chats.Sent(tg, key) == mark {
+					continue
+				}
+				if !fetched {
+					var err error
+					fresh, err = e.Users.One(ctx, s.ID)
+					if err != nil {
+						b.x.auto.markSubFailed(s.ID, now)
+						break
+					}
+					fetched = true
+				}
+				freshPct, freshLim := fresh.TrafficPercent()
+				if !fresh.Works() || !freshLim || freshPct < thresh || !ruleMatchesSub(r, fresh) {
+					continue
+				}
+				freshMark := int64(1)
+				if fresh.ExpiresAt != nil {
+					freshMark = fresh.ExpiresAt.Unix()
+				}
+				if e.Chats.Sent(tg, key) == freshMark {
+					continue
+				}
+				if r.OnlyNoActive {
+					if !freshSubsLoaded {
+						var ferr error
+						freshSubs, ferr = e.Users.FreshOfTg(ctx, tg)
+						if ferr != nil {
+							b.x.auto.markSubFailed(s.ID, now)
+							break
+						}
+						freshSubsLoaded = true
+					}
+					if hasOtherActivePaid(freshSubs, fresh.ID) {
+						continue
+					}
+				}
+				e.Chats.MarkSent(tg, key, freshMark)
+				pm, ok := prepared[r.ID]
+				if !ok {
+					pm = b.prepareMsg(ctx, r.Message, "r."+r.ID)
+					prepared[r.ID] = pm
+				}
+				pm.subject = fresh.ID
+				b.queueAdmin(tg, pm, b.msgVars(w, pm.brand, tg, &fresh), true, "notice", nil)
+			}
+		}
+	}
+}
+
+func ruleMatchesSub(r plus.Rule, s plus.Sub) bool {
 	if len(r.Tariffs) > 0 && !slices.Contains(r.Tariffs, s.TariffName) {
+		return false
+	}
+	switch r.Audience {
+	case "trial":
+		return s.IsTrial()
+	case "paid":
+		return s.IsPaid()
+	}
+	return true
+}
+
+func hasAnyWorkingSub(subs []plus.Sub) bool {
+	for _, s := range subs {
+		if s.Works() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOtherActivePaid(subs []plus.Sub, excludeID int64) bool {
+	for _, s := range subs {
+		if s.ID != excludeID && s.Works() && s.IsPaid() {
+			return true
+		}
+	}
+	return false
+}
+
+func endDue(r plus.Rule, s plus.Sub, exp, t int64) bool {
+	if !ruleMatchesSub(r, s) {
 		return false
 	}
 	var due int64

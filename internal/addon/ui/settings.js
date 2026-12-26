@@ -30,6 +30,21 @@
       const n = Math.trunc(Number(v));
       if (/^[0-9]{1,4}$/.test(String(k)) && n > 0) refTermDays[String(k)] = n;
     }
+    const sv = s.survey || {};
+    const defaultSurveyOpts = [
+      { id: "price", label: "💸 Дороговато", reply: "Спасибо за честный ответ 🙏 На 3 и 6 месяцев цена за месяц заметно ниже — загляни в тарифы, когда будешь готов.", action: "buy" },
+      { id: "setup", label: "⚙️ Не получилось настроить", reply: "Жаль, что так вышло! Запусти авто-диагностику в 1 клик или напиши в поддержку — поможем подключиться за пару минут 💜", action: "diagnose" },
+      { id: "speed", label: "🐢 Скорость или стабильность", reply: "Спасибо, что написал! Обычно помогает переключиться на «Авто-выбор» или раздел для глушилок — напиши в поддержку, проверим твой маршрут.", action: "support" },
+      { id: "later", label: "⏳ Пока просто тестировал", reply: "Поняли, без проблем! Если VPN понадобится позже — бот всегда под рукой ✨", action: "menu" },
+    ];
+    const svOpts = Array.isArray(sv.options) && sv.options.length
+      ? sv.options.map((o, idx) => ({
+          id: String(o && o.id || ("opt" + (idx + 1))).trim().toLowerCase(),
+          label: String(o && o.label || "").trim(),
+          reply: String(o && o.reply || ""),
+          action: String(o && o.action || "").trim().toLowerCase(),
+        }))
+      : defaultSurveyOpts;
     return {
       look: {
         on: !!look.on,
@@ -72,6 +87,21 @@
         share_text: String(ref.share_text || ""),
         inviter_notify_text: String(ref.inviter_notify_text || ""),
         friend_notify_text: String(ref.friend_notify_text || ""),
+        goal_enabled: !!ref.goal_enabled,
+        goal_target: Math.max(0, Math.min(100, Math.trunc(Number(ref.goal_target ?? 3)) || 0)),
+        goal_repeatable: !!ref.goal_repeatable,
+        goal_reward_days: Math.max(0, Math.min(365, Math.trunc(Number(ref.goal_reward_days ?? 30)) || 0)),
+        goal_reward_rub: Math.max(0, Math.min(100000, Math.trunc(Number(ref.goal_reward_rub ?? 200)) || 0)),
+        goal_notify_text: String(ref.goal_notify_text || ""),
+      },
+      survey: {
+        enabled: !!sv.enabled,
+        enabled_at: Math.max(0, Math.trunc(Number(sv.enabled_at)) || 0),
+        delay_hours: Math.max(1, Math.min(720, Math.trunc(Number(sv.delay_hours ?? 48)) || 48)),
+        tariffs: Array.isArray(sv.tariffs) ? sv.tariffs.map((x) => String(x).trim()).filter(Boolean) : [],
+        question: String(sv.question ?? "Привет, {first_name}! 👋\n\nПробный доступ в **{brand}** закончился пару дней назад. Подскажи в 1 клик, почему решил не продлевать? Это очень поможет сделать сервис лучше 🙏"),
+        options: svOpts,
+        alert_admin: !!sv.alert_admin,
       },
       test_chat: Math.trunc(Number(s.test_chat)) || 0,
     };
@@ -404,7 +434,7 @@
   GrowthTab.init(() => {
     showTab("menu");
     MenuTab.openSystemScreen("referral");
-  });
+  }, updateSavebar);
   NotifyTab.init(updateSavebar);
   BroadcastTab.init();
   LookTab.init(() => {

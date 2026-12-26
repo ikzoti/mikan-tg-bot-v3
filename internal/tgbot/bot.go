@@ -117,6 +117,11 @@ func (b *Bot) Update(ctx context.Context, up tgate.Update) {
 		b.seen(up)
 		if cmd, rest, _ := strings.Cut(q.Data, ":"); cmd == "ta" || cmd == "tx" {
 			b.onTransfer(ctx, q)
+		} else if q.Data == "rf:share" {
+			b.answer(ctx, q.ID)
+			b.sendReferralShareCard(ctx, wordsFor(b.lang(ctx)), q.Message.Chat.ID)
+		} else if cmd == "sv" {
+			b.onSurveyAnswer(ctx, q, rest)
 		} else if cmd == freshCode {
 			b.onFresh(ctx, q, rest)
 		} else if cmd == taggedCode {

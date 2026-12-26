@@ -67,6 +67,8 @@ type Deps struct {
 	Stats           *plus.Stats
 	Referrals       *plus.Referrals
 	UTM             *plus.UTM
+	Surveys         *plus.Surveys
+	ShareURLDenied  func() bool
 	BotUsername     func(ctx context.Context) string
 	BuiltinDefaults func(ctx context.Context) map[string]string
 	PanelNotify     func(ctx context.Context) map[string]bool
@@ -301,6 +303,8 @@ type statusView struct {
 	PanelNotify      map[string]bool       `json:"panel_notify"`
 	Stats            map[string]plus.Count `json:"stats"`
 	ReferralSummary  plus.RefSummary       `json:"referral_summary"`
+	SurveySummary    plus.SurveySummary    `json:"survey_summary"`
+	ShareURLDenied   bool                  `json:"share_url_denied,omitempty"`
 	UTMCampaigns     []plus.UTMCampaign    `json:"utm_campaigns"`
 	UTMSummary       plus.UTMSummary       `json:"utm_summary"`
 	Tariffs          []string              `json:"tariffs"`
@@ -425,6 +429,12 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 	}
 	if d.Referrals != nil {
 		v.ReferralSummary = d.Referrals.Summary()
+	}
+	if d.Surveys != nil {
+		v.SurveySummary = d.Surveys.Summary(d.Set.Get().Survey)
+	}
+	if d.ShareURLDenied != nil {
+		v.ShareURLDenied = d.ShareURLDenied()
 	}
 	if d.UTM != nil {
 		if list := d.UTM.List(); list != nil {
@@ -874,6 +884,17 @@ func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body
 		return http.StatusOK, map[string]any{
 			"utm_campaigns": d.UTM.List(),
 			"utm_summary":   d.UTM.Summary(),
+		}
+
+	case "POST /survey/reset":
+		if d.Surveys == nil {
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "опрос недоступен"}
+		}
+		if err := d.Surveys.Reset(ctx); err != nil {
+			return saveError(d, "survey_reset", err)
+		}
+		return http.StatusOK, map[string]any{
+			"survey_summary": d.Surveys.Summary(d.Set.Get().Survey),
 		}
 
 	default:

@@ -136,6 +136,15 @@ func (s *Store) Save(ctx context.Context, next Settings) (*Settings, error) {
 		}
 	}
 	next.Saved = time.Now().Unix()
+	if prev := s.cur.Load(); prev != nil && next.Survey.Enabled {
+		if prev.Survey.Enabled && prev.Survey.EnabledAt > 0 && next.Survey.EnabledAt == 0 {
+			next.Survey.EnabledAt = prev.Survey.EnabledAt
+		} else if next.Survey.EnabledAt == 0 {
+			next.Survey.EnabledAt = next.Saved
+		}
+	} else if !next.Survey.Enabled {
+		next.Survey.EnabledAt = 0
+	}
 	b, err := json.Marshal(next)
 	if err != nil {
 		return nil, err

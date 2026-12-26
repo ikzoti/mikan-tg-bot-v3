@@ -62,6 +62,47 @@ func IsMediaError(err error) bool {
 	return false
 }
 
+// IsProxyPolicyError reports whether a 403 error came from Mikan's Bot API proxy policy
+// (e.g. link_host_denied, bot_method_denied, scope_denied) rather than Telegram blocking the bot.
+func IsProxyPolicyError(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Code != 403 {
+		return false
+	}
+	d := strings.ToLower(ae.Description)
+	for _, code := range []string{
+		"link_host_denied",
+		"bot_method_denied",
+		"scope_denied",
+		"grant_suspended",
+		"chat_denied",
+		"placeholder_denied",
+		"interaction_required",
+		"interaction_expired",
+	} {
+		if strings.Contains(d, code) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsLinkHostDenied reports whether Mikan's Bot API proxy rejected a link in the message (403 link_host_denied).
+func IsLinkHostDenied(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Code == 403 && strings.Contains(strings.ToLower(ae.Description), "link_host_denied")
+}
+
+// IsUserBlocked reports whether Telegram returned a 403 indicating the subscriber blocked the bot
+// or deactivated their account (explicitly excluding Mikan v3 Bot API proxy policy 403s).
+func IsUserBlocked(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Code != 403 {
+		return false
+	}
+	return !IsProxyPolicyError(err)
+}
+
 // Refused: Telegram turned the request down as bad (400), for a reason the look may have
 // caused. An edit to the same content, a message that is gone, or a bad media attachment is
 // not one: resending without look would either break the chat or fail with the same error.
@@ -100,6 +141,49 @@ func WithPriority(ctx context.Context, p string) context.Context {
 func priorityOf(ctx context.Context) string {
 	p, _ := ctx.Value(priorityKey{}).(string)
 	return p
+}
+
+// ShareURLDenied reports whether the Bot API proxy previously rejected https://t.me/share/url
+// with 403 link_host_denied so referral screens can use the forwardable card fallback directly.
+func (c *Client) ShareURLDenied() bool {
+	return c != nil && c.shareURLDenied.Load()
+}
+
+// rewriteShareURLToCallback replaces https://t.me/share/url?... inline buttons with callback_data "rf:share"
+// while preserving label, icon_custom_emoji_id, and style.
+func rewriteShareURLToCallback(body []byte) ([]byte, bool) {
+	if !bytes.Contains(body, []byte("https://t.me/share/url?")) {
+		return nil, false
+	}
+	var in map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if dec.Decode(&in) != nil {
+		return nil, false
+	}
+	changed := false
+	if rm, ok := in["reply_markup"].(map[string]any); ok {
+		rows, _ := rm["inline_keyboard"].([]any)
+		for _, r := range rows {
+			row, _ := r.([]any)
+			for _, x := range row {
+				btn, ok := x.(map[string]any)
+				if !ok {
+					continue
+				}
+				if u, _ := btn["url"].(string); strings.HasPrefix(u, "https://t.me/share/url?") {
+					delete(btn, "url")
+					btn["callback_data"] = "rf:share"
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.Marshal(in)
+	return out, err == nil
 }
 
 // stripButtonStyle removes only "style" from inline buttons, preserving

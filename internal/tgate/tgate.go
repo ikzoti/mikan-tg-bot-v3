@@ -19,6 +19,7 @@ import (
 	"strings"
 	"mikanbot/internal/textutil"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,7 +39,8 @@ type Client struct {
 	// Telegram refused.
 	decorate            func(method string, body []byte) ([]byte, bool)
 	refused             func(method string, err error)
-	suppressButtonStyle bool // v3.0 Bot API proxy allows icon_custom_emoji_id, denies button "style"
+	suppressButtonStyle bool        // v3.0 Bot API proxy allows icon_custom_emoji_id, denies button "style"
+	shareURLDenied      atomic.Bool // remembered when Mikan Bot API proxy rejects t.me/share/url (403 link_host_denied)
 	// plus: bounded URL -> Telegram file_id cache, negative failure cache, singleflight, and SSRF-safe media fetcher (media_upload.go).
 	mediaMu     sync.Mutex
 	mediaIDs    map[string]string
@@ -106,6 +108,16 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 				}
 			}
 			err := send(dressed)
+			if IsLinkHostDenied(err) {
+				if fb, ok2 := rewriteShareURLToCallback(dressed); ok2 {
+					c.shareURLDenied.Store(true)
+					err = send(fb)
+					if !Refused(err) {
+						return err
+					}
+					dressed = fb
+				}
+			}
 			if !Refused(err) {
 				return err
 			}
@@ -123,6 +135,13 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 		}
 	}
 	err = send(body)
+	if IsLinkHostDenied(err) {
+		if fb, ok := rewriteShareURLToCallback(body); ok {
+			c.shareURLDenied.Store(true)
+			body = fb
+			err = send(body)
+		}
+	}
 	// plus: the admin's own icons/styles ride in the body itself; try dropping only
 	// button style first, then strip all look so a bad icon/style never costs a message.
 	if Refused(err) {
@@ -1167,7 +1186,7 @@ func (o *Outbox) finish(j *job, err error) {
 	if superseded {
 		err = nil
 	}
-	if errors.As(err, &ae) && ae.Code == 403 && gone != nil {
+	if IsUserBlocked(err) && gone != nil {
 		gone(j.chat)
 	} else if err != nil && o.log != nil && !errors.Is(err, context.Canceled) {
 		o.log(err)

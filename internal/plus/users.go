@@ -18,20 +18,65 @@ import (
 )
 
 type Sub struct {
-	ID         int64      `json:"id"`
-	Name       string     `json:"name"`
-	State      string     `json:"state"`
-	TariffID   *int64     `json:"tariff_id"`
-	TariffName string     `json:"tariff_name"`
-	ExpiresAt  *time.Time `json:"expires_at"`
-	TgID       *int64     `json:"tg_id"`
-	Account    string     `json:"account,omitempty"`
-	UsedBytes  int64      `json:"used_bytes,omitempty"`
-	OnlineAt   *time.Time `json:"online_at,omitempty"`
+	ID           int64      `json:"id"`
+	Name         string     `json:"name"`
+	State        string     `json:"state"`
+	TariffID     *int64     `json:"tariff_id"`
+	TariffName   string     `json:"tariff_name"`
+	ExpiresAt    *time.Time `json:"expires_at"`
+	TgID         *int64     `json:"tg_id"`
+	Account      string     `json:"account,omitempty"`
+	UsedBytes    int64      `json:"used_bytes,omitempty"`
+	TrafficLimit *int64     `json:"traffic_limit,omitempty"`
+	TrafficExtra int64      `json:"traffic_extra,omitempty"`
+	Source       string     `json:"source,omitempty"`
+	OnlineAt     *time.Time `json:"online_at,omitempty"`
 }
 
 func (s Sub) Works() bool {
 	return s.State == "active" || s.State == "expiring" || s.State == "limited"
+}
+
+// IsTrial reports whether the subscription originated as a bot trial.
+func (s Sub) IsTrial() bool {
+	return s.Source == "trial"
+}
+
+// IsPaid reports whether the subscription is a paid/regular subscription (neither trial nor free plan).
+func (s Sub) IsPaid() bool {
+	return s.Source != "trial" && s.Source != "free"
+}
+
+// EffectiveTrafficLimit returns the total traffic allowance in bytes (base limit + extra packages),
+// or 0 when traffic is unlimited.
+func (s Sub) EffectiveTrafficLimit() int64 {
+	if s.TrafficLimit == nil || *s.TrafficLimit <= 0 {
+		return 0
+	}
+	lim := *s.TrafficLimit
+	if s.TrafficExtra > 0 {
+		if lim > (1<<62)-s.TrafficExtra {
+			return 1 << 62
+		}
+		lim += s.TrafficExtra
+	}
+	return lim
+}
+
+// TrafficPercent returns consumed traffic percentage (0..100) and whether the subscription has a finite limit.
+func (s Sub) TrafficPercent() (int, bool) {
+	lim := s.EffectiveTrafficLimit()
+	if lim <= 0 {
+		return 0, false
+	}
+	if s.UsedBytes <= 0 {
+		return 0, true
+	}
+	if s.UsedBytes >= lim {
+		return 100, true
+	}
+	pct := int(float64(s.UsedBytes) * 100.0 / float64(lim))
+	return min(100, max(0, pct)), true
 }
 
 var ErrNoUsersAll = errors.New("the addon has no permission users:read (all)")
@@ -83,14 +128,19 @@ type rawUser struct {
 	} `json:"telegram"`
 	TgID       *int64 `json:"tg_id"`
 	TelegramID *int64 `json:"telegram_id"`
-	Account    string `json:"account"`
-	UsedUp     int64  `json:"used_up"`
-	UsedDown   int64  `json:"used_down"`
-	TotalUp    int64  `json:"total_up"`
-	TotalDown  int64  `json:"total_down"`
-	Used       int64  `json:"used"`
-	Traffic    *struct {
-		Used int64 `json:"used"`
+	Account      string `json:"account"`
+	Source       string `json:"source"`
+	TrafficLimit *int64 `json:"traffic_limit"`
+	TrafficExtra int64  `json:"traffic_extra"`
+	UsedUp       int64  `json:"used_up"`
+	UsedDown     int64  `json:"used_down"`
+	TotalUp      int64  `json:"total_up"`
+	TotalDown    int64  `json:"total_down"`
+	Used         int64  `json:"used"`
+	Traffic      *struct {
+		Used     int64  `json:"used"`
+		Limit    *int64 `json:"limit"`
+		Packages int64  `json:"packages"`
 	} `json:"traffic"`
 	OnlineAt *time.Time `json:"online_at"`
 }
@@ -125,20 +175,33 @@ func (r rawUser) toSub(tariffByID map[int64]string) Sub {
 		tname = tariffByID[*r.TariffID]
 	}
 	used := max(r.UsedUp+r.UsedDown, r.TotalUp+r.TotalDown, r.Used)
-	if r.Traffic != nil && r.Traffic.Used > used {
-		used = r.Traffic.Used
+	limit := r.TrafficLimit
+	extra := max(int64(0), r.TrafficExtra)
+	if r.Traffic != nil {
+		if r.Traffic.Used > used {
+			used = r.Traffic.Used
+		}
+		if limit == nil && r.Traffic.Limit != nil {
+			limit = r.Traffic.Limit
+		}
+		if r.Traffic.Packages > extra {
+			extra = r.Traffic.Packages
+		}
 	}
 	return Sub{
-		ID:         r.ID,
-		Name:       name,
-		State:      state,
-		TariffID:   r.TariffID,
-		TariffName: tname,
-		ExpiresAt:  r.ExpiresAt,
-		TgID:       tg,
-		Account:    strings.TrimSpace(r.Account),
-		UsedBytes:  used,
-		OnlineAt:   r.OnlineAt,
+		ID:           r.ID,
+		Name:         name,
+		State:        state,
+		TariffID:     r.TariffID,
+		TariffName:   tname,
+		ExpiresAt:    r.ExpiresAt,
+		TgID:         tg,
+		Account:      strings.TrimSpace(r.Account),
+		UsedBytes:    used,
+		TrafficLimit: limit,
+		TrafficExtra: extra,
+		Source:       strings.ToLower(strings.TrimSpace(r.Source)),
+		OnlineAt:     r.OnlineAt,
 	}
 }
 
@@ -256,6 +319,14 @@ func (u *Users) OfTg(ctx context.Context, tg int64) ([]Sub, error) {
 	byTg, at, _ := u.Snapshot()
 	if !at.IsZero() {
 		return slices.Clone(byTg[tg]), nil
+	}
+	return u.FreshOfTg(ctx, tg)
+}
+
+// FreshOfTg queries the panel directly for tg's current subscriptions, bypassing the periodic snapshot cache.
+func (u *Users) FreshOfTg(ctx context.Context, tg int64) ([]Sub, error) {
+	if tg <= 0 {
+		return nil, nil
 	}
 	if u.client == nil {
 		return nil, ErrNoUsersAll

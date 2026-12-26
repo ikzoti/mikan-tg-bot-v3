@@ -25,17 +25,20 @@ type Builtin struct {
 }
 
 type Rule struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	On      bool     `json:"on"`
-	Trigger string   `json:"trigger"`
-	Delay   int64    `json:"delay"`
-	Days    int      `json:"days,omitempty"`
-	First   bool     `json:"first,omitempty"`
-	Replace bool     `json:"replace,omitempty"`
-	Tariffs []string `json:"tariffs,omitempty"`
-	Message Message  `json:"message"`
-	Created int64    `json:"created"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	On           bool     `json:"on"`
+	Trigger      string   `json:"trigger"`
+	Delay        int64    `json:"delay"`
+	Days         int      `json:"days,omitempty"`
+	Threshold    int      `json:"threshold,omitempty"`      // 1..100 for traffic_pct (default 80)
+	Audience     string   `json:"audience,omitempty"`       // "" any | "trial" | "paid"
+	OnlyNoActive bool     `json:"only_no_active,omitempty"` // skip if subscriber already has an active (paid) subscription
+	First        bool     `json:"first,omitempty"`
+	Replace      bool     `json:"replace,omitempty"`
+	Tariffs      []string `json:"tariffs,omitempty"`
+	Message      Message  `json:"message"`
+	Created      int64    `json:"created"`
 }
 
 type Message struct {
@@ -59,7 +62,8 @@ var Triggers = []Trigger{
 	{Key: "not_connected", Name: "Не подключился (0 байт)", Hint: "через заданное время после выдачи подписки или пробного, если трафик всё ещё 0 Б", Sub: true},
 	{Key: "paid", Name: "Оплата", Hint: "после оплаты подписки или продления", Sub: true},
 	{Key: "before_end", Name: "До конца подписки", Hint: "за заданное время до конца подписки — срок считает сам бот", Sub: true},
-	{Key: "after_end", Name: "После конца подписки", Hint: "через заданное время после конца, если не продлил", Sub: true},
+	{Key: "after_end", Name: "После конца подписки", Hint: "через заданное время после конца, если не продлил (win-back)", Sub: true},
+	{Key: "traffic_pct", Name: "Расход трафика (% от лимита)", Hint: "когда израсходован заданный % трафика (например 80% пробного — дожим горячего триала)", Sub: true},
 	{Key: "expiring", Name: "Напоминание панели о конце", Hint: "когда панель напоминает за 3 дня или 1 день", Notice: true, Sub: true},
 	{Key: "expired", Name: "Подписка закончилась (по панели)", Hint: "в день окончания по событию панели", Notice: true, Sub: true},
 	{Key: "traffic_90", Name: "Трафик на исходе (90%)", Hint: "израсходовано 90% трафика", Notice: true, Sub: true},
@@ -153,6 +157,10 @@ func (a *Auto) Normalize() {
 		r.ID = strings.TrimSpace(r.ID)
 		r.Name = strings.TrimSpace(r.Name)
 		r.Trigger = strings.TrimSpace(r.Trigger)
+		r.Audience = strings.ToLower(strings.TrimSpace(r.Audience))
+		if r.Audience != "trial" && r.Audience != "paid" {
+			r.Audience = ""
+		}
 		r.Message.Normalize()
 		var tariffs []string
 		for _, t := range r.Tariffs {
@@ -163,9 +171,19 @@ func (a *Auto) Normalize() {
 		r.Tariffs = tariffs
 		if tr, ok := TriggerOf(r.Trigger); ok && !tr.Sub {
 			r.Tariffs = nil
+			r.Audience = ""
+			r.OnlyNoActive = false
 		}
 		if r.Trigger != "expiring" {
 			r.Days = 0
+		}
+		if r.Trigger == "traffic_pct" {
+			if r.Threshold <= 0 {
+				r.Threshold = 80
+			}
+			r.Delay = 0
+		} else {
+			r.Threshold = 0
 		}
 		if r.Trigger != "paid" {
 			r.First = false
@@ -230,6 +248,10 @@ func (a *Auto) Valid() error {
 			return &FieldError{f + ".delay", where + ": задержка — от 0 до 60 дней"}
 		case r.Days != 0 && r.Days != 1 && r.Days != 3:
 			return &FieldError{f + ".days", where + ": допустимо 3 дня, 1 день или оба"}
+		case r.Trigger == "traffic_pct" && (r.Threshold < 1 || r.Threshold > 100):
+			return &FieldError{f + ".threshold", where + ": порог трафика — от 1 до 100%"}
+		case r.Audience != "" && r.Audience != "trial" && r.Audience != "paid":
+			return &FieldError{f + ".audience", where + ": выберите аудиторию (все, пробный или платные)"}
 		}
 		if _, ok := TriggerOf(r.Trigger); !ok {
 			return &FieldError{f + ".trigger", where + ": выберите событие-триггер"}

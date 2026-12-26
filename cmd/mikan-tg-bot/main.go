@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	version  = "3.2.0"
+	version  = "3.3.0"
 	addonRef = v3.DefaultRef
 )
 

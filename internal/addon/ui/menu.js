@@ -729,17 +729,36 @@ window.MenuTab = (() => {
       const friendStr = isBal
         ? (ref.friend_balance_rub > 0 ? ("+" + ref.friend_balance_rub + " ₽") : "")
         : (ref.friend_bonus_days > 0 ? ("+" + ref.friend_bonus_days + " дней") : "");
+      const goalOn = !!ref.goal_enabled && (ref.goal_target || 0) > 0;
+      const goalTarget = Math.max(1, Number(ref.goal_target) || 3);
+      const goalCur = Math.min(goalTarget - 1, Math.max(1, Math.floor(goalTarget * 0.66)));
+      const goalLeft = Math.max(0, goalTarget - goalCur);
+      const goalSlots = goalTarget > 10 ? 10 : goalTarget;
+      const goalFill = goalTarget > 10 ? Math.round((goalCur / goalTarget) * 10) : goalCur;
+      const goalBar = goalOn ? ("▰".repeat(goalFill) + "▱".repeat(Math.max(0, goalSlots - goalFill))) : "";
+      const goalReward = goalOn
+        ? (isBal ? ("+" + (ref.goal_reward_rub || 200) + " ₽") : ("+" + (ref.goal_reward_days || 30) + " дней"))
+        : "";
+      const goalBlock = goalOn
+        ? `🎯 Бонусная цель: ${goalBar} ${goalCur}/${goalTarget} — ещё ${goalLeft} до ${goalReward}`
+        : "";
       extraVars = {
         ...extraVars,
         ref_link: "https://t.me/" + botUser + "?start=ref_a7k9m2p4",
         ref_code: "a7k9m2p4",
         ref_invited: "5",
-        ref_paid: "3",
+        ref_paid: String(goalCur),
         ref_earned: isBal ? "150 ₽" : "21 день",
         ref_earned_days: "21 день",
         ref_earned_rub: "150 ₽",
         ref_reward: rewardStr,
         friend_bonus: friendStr,
+        ref_goal_bar: goalBar,
+        ref_goal_progress: goalOn ? `${goalCur}/${goalTarget}` : "",
+        ref_goal_target: goalOn ? String(goalTarget) : "",
+        ref_goal_left: goalOn ? String(goalLeft) : "",
+        ref_goal_reward: goalReward,
+        ref_goal_block: goalBlock,
       };
       rows = [
         [sysButton("ref_share", "📤 Поделиться с другом")],
@@ -1225,7 +1244,8 @@ window.MenuTab = (() => {
         el("span", { class: "badge", text: "Переходов: " + (sum.invited || 0) }),
         el("span", { class: "badge good", text: "Оплат: " + (sum.paid || 0) }),
         sum.earned_days ? el("span", { class: "badge accent", text: "Выдано дней: " + sum.earned_days }) : null,
-        sum.earned_minor ? el("span", { class: "badge accent", text: "Начислено: " + Math.round(sum.earned_minor / 100) + " ₽" }) : null);
+        sum.earned_minor ? el("span", { class: "badge accent", text: "Начислено: " + Math.round(sum.earned_minor / 100) + " ₽" }) : null,
+        sum.goal_awards ? el("span", { class: "badge good", text: "Целей выполнено: " + sum.goal_awards }) : null);
 
       let modeFields = null;
       if (!isBal) {
@@ -1314,16 +1334,63 @@ window.MenuTab = (() => {
       frNotifyIn.value = ref.friend_notify_text || "";
       frNotifyIn.oninput = () => { ref.friend_notify_text = frNotifyIn.value; onChange(); };
 
+      const goalCb = el("input", { type: "checkbox" });
+      goalCb.checked = !!ref.goal_enabled;
+      goalCb.onchange = () => { ref.goal_enabled = goalCb.checked; syncPreview(); onChange(); renderEditor(); };
+
+      const goalTargetIn = el("input", { type: "number", min: "1", max: "100", step: "1", value: String(ref.goal_target || 3) });
+      goalTargetIn.oninput = () => { ref.goal_target = Math.max(1, Math.min(100, Math.trunc(Number(goalTargetIn.value) || 3))); syncPreview(); onChange(); };
+
+      const goalRepCb = el("input", { type: "checkbox" });
+      goalRepCb.checked = !!ref.goal_repeatable;
+      goalRepCb.onchange = () => { ref.goal_repeatable = goalRepCb.checked; syncPreview(); onChange(); };
+
+      const goalRewIn = el("input", {
+        type: "number",
+        min: "0",
+        max: isBal ? "100000" : "365",
+        step: "1",
+        value: String(isBal ? (ref.goal_reward_rub ?? 200) : (ref.goal_reward_days ?? 30)),
+      });
+      goalRewIn.oninput = () => {
+        if (isBal) ref.goal_reward_rub = Math.max(0, Math.min(100000, Math.trunc(Number(goalRewIn.value) || 0)));
+        else ref.goal_reward_days = Math.max(0, Math.min(365, Math.trunc(Number(goalRewIn.value) || 0)));
+        syncPreview();
+        onChange();
+      };
+
+      const goalNotifyIn = el("textarea", { rows: "2", maxlength: "2000", placeholder: "Пусто — стандартное «🏆 Бонусная цель достигнута ({ref_goal_target} друзей)! Начислено {reward}!»" });
+      goalNotifyIn.value = ref.goal_notify_text || "";
+      goalNotifyIn.oninput = () => { ref.goal_notify_text = goalNotifyIn.value; onChange(); };
+
+      const shareWarn = (view && view.share_url_denied)
+        ? el("div", { class: "banner info small", text: "Прокси Mikan сейчас блокирует t.me/share/url — кнопка «Поделиться» автоматически переведена на пересылаемую карточку с разрешённой ссылкой на бота." })
+        : null;
+
+      const goalBox = el("div", { class: "subcard stack" },
+        el("div", { class: "row between wrap" },
+          el("b", { class: "small", text: "🎯 Бонусная цель и прогресс-бар (за N друзей)" }),
+          el("label", { class: "switch" }, goalCb, el("span", { text: "Включить цель" }))),
+        el("small", { class: "muted", text: "Показывает шкалу ▰▰▱ на реферальном экране ({ref_goal_block}) и автоматически начисляет доп. бонус при достижении цели." }),
+        ref.goal_enabled ? el("div", { class: "stack gap-top-sm" },
+          el("div", { class: "grid-2" },
+            el("div", { class: "field" }, el("label", { class: "small", text: "Сколько друзей должны оплатить (1–100)" }), goalTargetIn),
+            el("div", { class: "field" }, el("label", { class: "small", text: isBal ? "Доп. бонус на баланс (₽)" : "Доп. бонус в днях" }), goalRewIn)),
+          el("label", { class: "switch" }, goalRepCb, el("span", { text: "Повторять каждые N друзей (иначе — один раз)" })),
+          el("div", { class: "field" }, el("label", { class: "small", text: "Уведомление за цель (опционально)" }), goalNotifyIn)) : null);
+
       referralBlock = el("div", { class: "subcard stack" },
         el("div", { class: "row between wrap" },
           el("b", { text: "Настройки реферальной программы" }),
           el("label", { class: "switch" }, enCb, el("span", { text: "Включена" }))),
         statsLine,
         scopeWarn,
+        shareWarn,
         el("div", { class: "grid-2" },
           el("div", { class: "field" }, el("label", { text: "Тип награды" }), modeSel),
           el("div", { class: "field" }, el("label", { text: "@username бота для ссылки" }), botUserIn)),
         modeFields,
+        goalBox,
         el("label", { class: "switch" }, renewCb, el("span", { text: "Начислять также за продления друга (иначе — только 1-я покупка)" })),
         el("div", { class: "grid-3" },
           el("div", { class: "field" }, el("label", { class: "small", text: "Мин. оплата (₽)" }), minRubIn),
@@ -1335,7 +1402,7 @@ window.MenuTab = (() => {
         el("details", {},
           el("summary", { class: "small muted" }, "Тексты кнопки «Поделиться» и уведомлений о бонусе"),
           el("div", { class: "stack gap-top-sm" },
-            el("div", { class: "field" }, el("label", { class: "small", text: "Текст для кнопки «Поделиться с другом»" }), shareIn),
+            el("div", { class: "field" }, el("label", { class: "small", text: "Текст для кнопки «Поделиться с другом» ({brand} {ref_reward} {friend_bonus})" }), shareIn),
             el("div", { class: "field" }, el("label", { class: "small", text: "Уведомление пригласившему ({reward} {days} {amount} {brand} {first_name})" }), invNotifyIn),
             el("div", { class: "field" }, el("label", { class: "small", text: "Уведомление другу ({reward} {days} {amount} {brand} {first_name})" }), frNotifyIn))));
     }

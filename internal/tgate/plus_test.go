@@ -165,3 +165,67 @@ func TestButtonStylePreservedAndFallsBackWithoutLosingIcons(t *testing.T) {
 		t.Fatalf("second attempt lost icon_custom_emoji_id: %q", bodies[1])
 	}
 }
+
+func TestIsUserBlockedExcludesMikanProxy403(t *testing.T) {
+	if !IsUserBlocked(&APIError{Code: 403, Description: "Forbidden: bot was blocked by the user"}) {
+		t.Fatal("real Telegram blocked 403 must return IsUserBlocked=true")
+	}
+	for _, desc := range []string{
+		"link_host_denied: t.me is not allowed",
+		"bot_method_denied: field style denied",
+		"scope_denied: bot:holder revoked",
+		"chat_denied: chat not granted",
+	} {
+		err := &APIError{Code: 403, Description: desc}
+		if IsUserBlocked(err) {
+			t.Fatalf("proxy policy 403 (%q) must NOT mark user as blocked", desc)
+		}
+		if !IsProxyPolicyError(err) {
+			t.Fatalf("proxy policy 403 (%q) should match IsProxyPolicyError", desc)
+		}
+	}
+}
+
+func TestShareURLDeniedFallsBackToCallbackPreservingLook(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(b), "https://t.me/share/url?") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          false,
+				"error_code":  403,
+				"description": `link_host_denied: links: "t.me" is not allowed`,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": 15, "chat": map[string]any{"id": 1, "type": "private"}}})
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "0:t", nil)
+	kb := &Keyboard{InlineKeyboard: [][]Button{
+		{{Text: "📤 Поделиться с другом", URL: "https://t.me/share/url?url=https%3A%2F%2Ft.me%2Fbot%3Fstart%3Dref_abc", Icon: "5397627306602702019", Style: "primary"}},
+		{{Text: "Назад", CallbackData: "m"}},
+	}}
+	m, err := c.Send(context.Background(), 1, "Рефералка", kb, false)
+	if err != nil || m.MessageID != 15 {
+		t.Fatalf("expected graceful share fallback, got err=%v msg=%+v", err, m)
+	}
+	if !c.ShareURLDenied() {
+		t.Fatal("expected ShareURLDenied() to become true after link_host_denied")
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 requests (share url -> rf:share fallback), got %d", len(bodies))
+	}
+	if !strings.Contains(bodies[1], `"callback_data":"rf:share"`) {
+		t.Fatalf("fallback request missing rf:share callback: %s", bodies[1])
+	}
+	if !strings.Contains(bodies[1], `"icon_custom_emoji_id":"5397627306602702019"`) || !strings.Contains(bodies[1], `"style":"primary"`) {
+		t.Fatalf("fallback request lost button icon/style: %s", bodies[1])
+	}
+}

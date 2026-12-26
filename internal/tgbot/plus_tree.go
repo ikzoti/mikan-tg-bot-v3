@@ -31,6 +31,7 @@ type Extras struct {
 	Stats      *plus.Stats
 	Referrals  *plus.Referrals
 	UTM        *plus.UTM
+	Surveys    *plus.Surveys
 }
 
 func (b *Bot) PlusExtras(e Extras) {

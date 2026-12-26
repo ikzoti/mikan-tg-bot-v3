@@ -536,6 +536,14 @@ textarea { resize: vertical; line-height: 1.48; }
 }
 .ref-stat-val { font-size: 16.5px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
 
+/* Automation Scenario Presets & Survey Analytics */
+.preset-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.survey-bar-row { display: flex; flex-direction: column; gap: 4px; }
+.survey-bar-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; }
+.survey-bar-track { height: 7px; border-radius: 999px; background: var(--field); border: 1px solid var(--hairline); overflow: hidden; }
+.survey-bar-fill { height: 100%; border-radius: 999px; background: var(--warm); transition: width 0.2s ease; }
+.survey-opt-card { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 10px 12px; background: var(--field); display: flex; flex-direction: column; gap: 8px; }
+
 /* Markdown Toolbar & Variable Chips */
 .md-toolbar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
 .md-btn {

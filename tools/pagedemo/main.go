@@ -110,7 +110,7 @@ func main() {
 	mux.HandleFunc("/api/v1/addon/session", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"token": "mat_demo", "expires_in": 900, "addon_api": "3.0",
-			"addon": map[string]any{"iid": "i_demo", "ref": v3.DefaultRef, "version": "3.2.0", "epoch": 1},
+			"addon": map[string]any{"iid": "i_demo", "ref": v3.DefaultRef, "version": "3.3.0", "epoch": 1},
 			"grant": map[string]any{
 				"rev": 1, "state": "active",
 				"scopes": []map[string]any{
@@ -178,7 +178,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	v3Client := v3.NewClient(v3.Config{APIURL: panelSrv.URL, BootstrapRaw: "mab_demo", Version: "3.2.0"})
+	v3Client := v3.NewClient(v3.Config{APIURL: panelSrv.URL, BootstrapRaw: "mab_demo", Version: "3.3.0"})
 	_, _ = v3Client.Handshake(ctx)
 	_, _ = v3Client.RefreshChats(ctx)
 
@@ -192,6 +192,7 @@ func main() {
 	stats := plus.NewStats(kvc, log, time.Now)
 	refs := plus.NewReferrals(kvc, log, time.Now)
 	utm := plus.NewUTM(kvc, log, time.Now)
+	surveys := plus.NewSurveys(kvc, log, time.Now)
 	if *fresh {
 		_ = set.Load(ctx)
 		_ = menu.Load(ctx)
@@ -200,6 +201,7 @@ func main() {
 		_ = stats.Load(ctx)
 		_ = refs.Load(ctx)
 		_ = utm.Load(ctx)
+		_ = surveys.Load(ctx)
 	} else {
 		demoSettings := plus.Default()
 		demoSettings.Look.On = true
@@ -213,6 +215,10 @@ func main() {
 		}
 		demoSettings.Referral.Enabled = true
 		demoSettings.Referral.BotUsername = "shinevpnrobot"
+		demoSettings.Referral.GoalEnabled = true
+		demoSettings.Referral.GoalTarget = 3
+		demoSettings.Referral.GoalRewardDays = 30
+		demoSettings.Survey.Enabled = true
 		demoSettings.TestChat = 123456789
 		_, _ = set.Save(ctx, demoSettings)
 		_, _ = menu.Save(ctx, plus.StarterMenu(), func(m *plus.Menu, t int64) { m.Saved = t })
@@ -231,9 +237,35 @@ func main() {
 			}
 		}
 
+		// Seed realistic survey analytics.
+		_ = surveys.Load(ctx)
+		nowUnix := time.Now().Unix()
+		for i := int64(1); i <= 24; i++ {
+			surveys.MarkSent(9000+i, nowUnix-3600*i)
+		}
+		demoAnswers := []struct {
+			sub   int64
+			name  string
+			opt   string
+			label string
+		}{
+			{9001, "Алексей", "price", "💸 Дороговато"},
+			{9002, "Марина", "setup", "⚙️ Не получилось настроить"},
+			{9003, "Дмитрий", "later", "⏳ Пока просто тестировал"},
+			{9004, "Иван", "price", "💸 Дороговато"},
+			{9005, "Ольга", "setup", "⚙️ Не получилось настроить"},
+			{9006, "Кирилл", "speed", "🐢 Скорость или стабильность"},
+			{9007, "Анна", "later", "⏳ Пока просто тестировал"},
+			{9008, "Максим", "price", "💸 Дороговато"},
+			{9009, "Светлана", "setup", "⚙️ Не получилось настроить"},
+		}
+		for idx, a := range demoAnswers {
+			surveys.RecordAnswer(a.sub, 7000+int64(idx), a.name, a.opt, a.label, nowUnix-int64(idx+1)*5400)
+		}
+		_ = surveys.Flush(ctx)
+
 		// Seed realistic referral stats.
 		_ = refs.Load(ctx)
-		nowUnix := time.Now().Unix()
 		for invIdx := int64(1); invIdx <= 4; invIdx++ {
 			invTg := 2000 + invIdx
 			refs.CodeFor(invTg, fmt.Sprintf("acc_%d", invTg))
@@ -333,7 +365,7 @@ func main() {
 	addonHandler := addon.DemoHandler(addon.Deps{
 		V3:          v3Client,
 		EventDiag:   evDiag,
-		Version:     "3.2.0",
+		Version:     "3.3.0",
 		Set:         set,
 		Log:         log,
 		Texts:       tgbot.TextEntries,
@@ -346,6 +378,7 @@ func main() {
 		Stats:       stats,
 		Referrals:   refs,
 		UTM:         utm,
+		Surveys:     surveys,
 		BotUsername: func(context.Context) string { return "shinevpnrobot" },
 		GuardMetrics: func() guard.Metrics {
 			return guard.Metrics{DroppedNonPrivate: 3, RateLimited: 14, LinkThrottled: 2, FreshThrottled: 4}

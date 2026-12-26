@@ -46,18 +46,27 @@ type ReferralConfig struct {
 	ShareText         string           `json:"share_text,omitempty"`          // prefilled text for Telegram share button
 	InviterNotifyText string           `json:"inviter_notify_text,omitempty"` // custom notification sent to inviter
 	FriendNotifyText  string           `json:"friend_notify_text,omitempty"`  // custom notification sent to friend on friend bonus
+	GoalEnabled       bool             `json:"goal_enabled,omitempty"`        // enable milestone bonus goal for N paid friends
+	GoalTarget        int64            `json:"goal_target,omitempty"`         // number of paid friends per milestone (1..100, default 3)
+	GoalRepeatable    bool             `json:"goal_repeatable,omitempty"`     // true = every N friends; false = one-time milestone
+	GoalRewardDays    int64            `json:"goal_reward_days,omitempty"`    // extra bonus days on milestone ("days" mode)
+	GoalRewardRub     int64            `json:"goal_reward_rub,omitempty"`     // extra bonus RUB on milestone ("balance" mode)
+	GoalNotifyText    string           `json:"goal_notify_text,omitempty"`    // custom congratulation sent on milestone completion
 }
 
 func DefaultReferralConfig() ReferralConfig {
 	revive := true
 	return ReferralConfig{
-		Enabled:       false,
-		RewardMode:    "days",
-		RewardDays:    7,
-		BalanceKind:   "fixed",
-		BalanceRub:    50,
-		MinAmountRub:  50,
-		ReviveExpired: &revive,
+		Enabled:        false,
+		RewardMode:     "days",
+		RewardDays:     7,
+		BalanceKind:    "fixed",
+		BalanceRub:     50,
+		MinAmountRub:   50,
+		ReviveExpired:  &revive,
+		GoalTarget:     3,
+		GoalRewardDays: 30,
+		GoalRewardRub:  200,
 	}
 }
 
@@ -118,6 +127,10 @@ func (c *ReferralConfig) Normalize() {
 	c.ShareText = strings.TrimSpace(strings.ReplaceAll(c.ShareText, "\r\n", "\n"))
 	c.InviterNotifyText = strings.TrimSpace(strings.ReplaceAll(c.InviterNotifyText, "\r\n", "\n"))
 	c.FriendNotifyText = strings.TrimSpace(strings.ReplaceAll(c.FriendNotifyText, "\r\n", "\n"))
+	c.GoalNotifyText = strings.TrimSpace(strings.ReplaceAll(c.GoalNotifyText, "\r\n", "\n"))
+	if c.GoalTarget < 0 {
+		c.GoalTarget = 0
+	}
 }
 
 func (c *ReferralConfig) Valid() error {
@@ -165,7 +178,62 @@ func (c *ReferralConfig) Valid() error {
 	if utf8.RuneCountInString(c.FriendNotifyText) > 2000 {
 		return &FieldError{"referral.friend_notify_text", "уведомление другу — до 2000 символов"}
 	}
+	if c.GoalTarget < 0 || c.GoalTarget > 100 {
+		return &FieldError{"referral.goal_target", "цель по друзьям — от 1 до 100"}
+	}
+	if c.GoalRewardDays < 0 || c.GoalRewardDays > 365 {
+		return &FieldError{"referral.goal_reward_days", "бонус за цель в днях — от 0 до 365"}
+	}
+	if c.GoalRewardRub < 0 || c.GoalRewardRub > 100000 {
+		return &FieldError{"referral.goal_reward_rub", "бонус за цель на баланс — от 0 до 100 000 ₽"}
+	}
+	if utf8.RuneCountInString(c.GoalNotifyText) > 2000 {
+		return &FieldError{"referral.goal_notify_text", "уведомление за цель — до 2000 символов"}
+	}
+	if c.GoalEnabled {
+		if c.GoalTarget < 1 {
+			return &FieldError{"referral.goal_target", "укажите цель от 1 до 100 друзей"}
+		}
+		if c.EffectiveMode() == "balance" && c.GoalRewardRub <= 0 {
+			return &FieldError{"referral.goal_reward_rub", "укажите бонус на баланс за достижение цели"}
+		}
+		if c.EffectiveMode() == "days" && c.GoalRewardDays <= 0 {
+			return &FieldError{"referral.goal_reward_days", "укажите бонус в днях за достижение цели"}
+		}
+	}
 	return nil
+}
+
+// GoalProgress computes the referrer's current progress toward the configured milestone goal.
+func GoalProgress(rc ReferralConfig, prof RefProfile) (current, target, left int64, completed bool) {
+	if !rc.GoalEnabled || rc.GoalTarget <= 0 {
+		return 0, 0, 0, false
+	}
+	target = rc.GoalTarget
+	if rc.GoalRepeatable {
+		current = prof.Paid % target
+		left = target - current
+		return current, target, left, false
+	}
+	if prof.Paid >= target {
+		return target, target, 0, true
+	}
+	return prof.Paid, target, target - prof.Paid, false
+}
+
+// NextGoalStep returns the next unclaimed milestone index (1-based) if the referrer has crossed a goal threshold.
+func NextGoalStep(rc ReferralConfig, prof RefProfile) (step int64, due bool) {
+	if !rc.GoalEnabled || rc.GoalTarget <= 0 {
+		return 0, false
+	}
+	reached := prof.Paid / rc.GoalTarget
+	if !rc.GoalRepeatable && reached > 1 {
+		reached = 1
+	}
+	if reached <= prof.GoalClaims {
+		return 0, false
+	}
+	return prof.GoalClaims + 1, true
 }
 
 // RefProfile holds one referrer's opaque link code and lifetime counters.
@@ -176,6 +244,7 @@ type RefProfile struct {
 	Paid        int64  `json:"paid,omitempty"`
 	EarnedDays  int64  `json:"earned_days,omitempty"`
 	EarnedMinor int64  `json:"earned_minor,omitempty"`
+	GoalClaims  int64  `json:"goal_claims,omitempty"`
 }
 
 // RefAttribution links an invited Telegram user to the inviter who brought them.
@@ -192,6 +261,7 @@ type RefSummary struct {
 	Paid        int64 `json:"paid"`
 	EarnedDays  int64 `json:"earned_days"`
 	EarnedMinor int64 `json:"earned_minor"`
+	GoalAwards  int64 `json:"goal_awards"`
 }
 
 type referralState struct {
@@ -296,6 +366,7 @@ func mergeReferrals(dst, remote *referralState) {
 		cur.Paid = max(cur.Paid, rp.Paid)
 		cur.EarnedDays = max(cur.EarnedDays, rp.EarnedDays)
 		cur.EarnedMinor = max(cur.EarnedMinor, rp.EarnedMinor)
+		cur.GoalClaims = max(cur.GoalClaims, rp.GoalClaims)
 	}
 	for tg, ra := range remote.InvitedBy {
 		if ra == nil {
@@ -574,6 +645,48 @@ func (r *Referrals) CommitReward(paymentKey string, invitedTgID, inviterTgID, da
 	r.dirty = true
 }
 
+// ClaimGoal atomically reserves goalKey so concurrent events cannot double-grant a milestone bonus.
+func (r *Referrals) ClaimGoal(goalKey string, inviterTgID int64) bool {
+	if goalKey == "" || inviterTgID <= 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inFlight[goalKey] || r.st.RewardedTx[goalKey] != 0 {
+		return false
+	}
+	r.inFlight[goalKey] = true
+	return true
+}
+
+// ReleaseGoal frees an in-flight goal claim after a transient grant error.
+func (r *Referrals) ReleaseGoal(goalKey string) {
+	r.mu.Lock()
+	delete(r.inFlight, goalKey)
+	r.mu.Unlock()
+}
+
+// CommitGoal records a milestone bonus permanently and increments the inviter's counters.
+func (r *Referrals) CommitGoal(goalKey string, inviterTgID, step, days, minor, now int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inFlight, goalKey)
+	r.st.RewardedTx[goalKey] = now
+	p := r.st.Profiles[inviterTgID]
+	if p == nil {
+		p = &RefProfile{}
+		r.st.Profiles[inviterTgID] = p
+	}
+	if step > p.GoalClaims {
+		p.GoalClaims = step
+	} else {
+		p.GoalClaims++
+	}
+	p.EarnedDays += max(int64(0), days)
+	p.EarnedMinor += max(int64(0), minor)
+	r.dirty = true
+}
+
 // Summary aggregates overall referral performance for the admin UI.
 func (r *Referrals) Summary() RefSummary {
 	r.mu.Lock()
@@ -590,6 +703,7 @@ func (r *Referrals) Summary() RefSummary {
 		s.Paid += p.Paid
 		s.EarnedDays += p.EarnedDays
 		s.EarnedMinor += p.EarnedMinor
+		s.GoalAwards += p.GoalClaims
 	}
 	return s
 }

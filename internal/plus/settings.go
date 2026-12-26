@@ -43,6 +43,7 @@ type Settings struct {
 	HideBuyDeviceSub  bool              `json:"hide_buy_device_sub,omitempty"`
 	HideBuyDeviceDevs bool              `json:"hide_buy_device_devs,omitempty"`
 	Referral          ReferralConfig    `json:"referral"`
+	Survey            SurveyConfig      `json:"survey"`
 	TestChat          int64             `json:"test_chat,omitempty"`
 	Saved             int64             `json:"saved"`
 }
@@ -142,6 +143,7 @@ func Default() Settings {
 		Texts:       map[string]string{},
 		ScreenMedia: map[string]Media{},
 		Referral:    DefaultReferralConfig(),
+		Survey:      DefaultSurveyConfig(),
 	}
 }
 
@@ -211,6 +213,7 @@ func (s *Settings) Normalize() {
 		s.Guard.Normalize()
 	}
 	s.Referral.Normalize()
+	s.Survey.Normalize()
 
 	if s.Texts == nil {
 		s.Texts = map[string]string{}
@@ -292,6 +295,9 @@ func (s *Settings) Valid() error {
 		}
 	}
 	if err := s.Referral.Valid(); err != nil {
+		return err
+	}
+	if err := s.Survey.Valid(); err != nil {
 		return err
 	}
 	if s.TestChat < 0 {

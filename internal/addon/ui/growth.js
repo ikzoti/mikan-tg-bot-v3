@@ -2,7 +2,16 @@
 "use strict";
 
 window.GrowthTab = (() => {
-  const { $, el, rpc, failText, toast, copyText, ask, attachment, setLivePreview } = K;
+  const { $, el, rpc, failText, toast, copyText, ask, attachment, setLivePreview, tariffChips, ago } = K;
+
+  const SURVEY_ACTIONS = [
+    ["", "Без кнопки"],
+    ["buy", "⚡ Посмотреть тарифы"],
+    ["diagnose", "🛠 Не работает VPN?"],
+    ["support", "💬 Поддержка"],
+    ["promo", "🎁 Ввести промокод"],
+    ["menu", "🏠 Главное меню"],
+  ];
 
   const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
   const EXAMPLE_TAGS = [
@@ -19,7 +28,9 @@ window.GrowthTab = (() => {
   let selectedCode = "";
   let lastListFingerprint = "";
   let busy = false;
+  let previewMode = "utm";
   let onOpenReferral = () => {};
+  let onSettingsDirty = () => {};
 
   function isVisible() {
     const p = document.querySelector('[data-panel="growth"]');
@@ -365,6 +376,7 @@ window.GrowthTab = (() => {
         class: "utm-card" + (isSelected ? " active" : ""),
         tabindex: "0",
         onclick: () => {
+          previewMode = "utm";
           selectedCode = c.code;
           renderList();
           syncPreview();
@@ -373,6 +385,7 @@ window.GrowthTab = (() => {
           if (ev.target !== ev.currentTarget) return;
           if (ev.key === "Enter" || ev.key === " ") {
             ev.preventDefault();
+            previewMode = "utm";
             selectedCode = c.code;
             renderList();
             syncPreview();
@@ -413,7 +426,10 @@ window.GrowthTab = (() => {
       const frReward = isBal
         ? (ref.friend_balance_rub > 0 ? ` · другу ${fmtRub(ref.friend_balance_rub)}` : "")
         : (ref.friend_bonus_days > 0 ? ` · другу +${ref.friend_bonus_days} дн.` : "");
-      desc.textContent = `Бонус пригласившему: ${invReward}${frReward}${ref.on_renew ? " · также за продления" : " · за первую оплату"}.`;
+      const goalInfo = ref.goal_enabled && ref.goal_target > 0
+        ? ` · цель: ${ref.goal_target} др. → ${isBal ? fmtRub(ref.goal_reward_rub || 0) : ("+" + (ref.goal_reward_days || 0) + " дн.")}`
+        : "";
+      desc.textContent = `Бонус пригласившему: ${invReward}${frReward}${goalInfo}${ref.on_renew ? " · также за продления" : " · за первую оплату"}.`;
     } else {
       pill.className = "pill";
       pill.textContent = "Выключена";
@@ -435,10 +451,164 @@ window.GrowthTab = (() => {
       ["Оплатили", fmtNum(paid) + paidSub],
       ["Начислено", earnedText],
     ];
+    if (sum.goal_awards > 0) {
+      items.push(["Целей", fmtNum(sum.goal_awards)]);
+    }
     stats.replaceChildren(...items.map(([lbl, val]) =>
       el("div", { class: "ref-stat" },
         el("div", { class: "muted small", text: lbl }),
         el("div", { class: "ref-stat-val", text: val }))));
+  }
+
+  function ensureSurvey() {
+    if (!settingsRef) return null;
+    if (!settingsRef.survey) {
+      settingsRef.survey = {
+        enabled: false,
+        delay_hours: 48,
+        tariffs: [],
+        question: "Привет, {first_name}! 👋\n\nПробный доступ в **{brand}** закончился пару дней назад. Подскажи в 1 клик, почему решил не продлевать? Это очень поможет сделать сервис лучше 🙏",
+        options: [
+          { id: "price", label: "💸 Дороговато", reply: "Спасибо за честный ответ 🙏", action: "buy" },
+          { id: "setup", label: "⚙️ Не получилось настроить", reply: "Запусти диагностику или напиши в поддержку 💜", action: "diagnose" },
+          { id: "speed", label: "🐢 Скорость или стабильность", reply: "Напиши в поддержку, проверим маршрут!", action: "support" },
+          { id: "later", label: "⏳ Пока просто тестировал", reply: "Если VPN понадобится позже — бот всегда под рукой ✨", action: "menu" },
+        ],
+        alert_admin: false,
+      };
+    }
+    if (!Array.isArray(settingsRef.survey.options)) settingsRef.survey.options = [];
+    return settingsRef.survey;
+  }
+
+  function syncSurveyPreview() {
+    const sv = ensureSurvey();
+    if (!sv) return;
+    const rows = (sv.options || []).map((o) => [{ label: o.label || o.id || "Вариант", do: "noop" }]);
+    setLivePreview({
+      subtitle: `Опрос после триала · +${sv.delay_hours || 48} ч`,
+      tip: "Так подписчик увидит 4-кнопочный опрос после окончания пробного периода.",
+      text: sv.question || "",
+      rows,
+      media: null,
+      sim: { status: "expired", subs: "one", tariff: "Пробный", sample: true },
+    });
+  }
+
+  function renderSurvey() {
+    const sv = ensureSurvey();
+    if (!sv) return;
+    const sum = (view && view.survey_summary) || { sent: 0, answered: 0, options: [], recent: [] };
+
+    const pill = $("survey-pill");
+    pill.className = "pill" + (sv.enabled ? " good" : "");
+    pill.textContent = sv.enabled ? `Включён · +${sv.delay_hours || 48} ч` : "Выключен";
+
+    $("survey-enabled").checked = !!sv.enabled;
+    $("survey-delay").value = String(sv.delay_hours || 48);
+    $("survey-alert").checked = !!sv.alert_admin;
+    if (document.activeElement !== $("survey-question")) {
+      $("survey-question").value = sv.question || "";
+    }
+
+    const delayPresets = $("survey-delay-presets");
+    delayPresets.replaceChildren(...[[24, "24 ч"], [48, "48 ч"], [72, "72 ч"]].map(([h, lbl]) =>
+      el("button", {
+        type: "button",
+        class: "btn tiny",
+        text: lbl,
+        onclick: () => {
+          sv.delay_hours = h;
+          $("survey-delay").value = String(h);
+          onSettingsDirty();
+          renderSurvey();
+          if (previewMode === "survey" && isVisible()) syncSurveyPreview();
+        },
+      })));
+
+    const tarBox = $("survey-tariffs");
+    tarBox.replaceChildren(tariffChips(sv.tariffs || [], (view && view.tariffs) || [], (sel) => {
+      sv.tariffs = sel;
+      onSettingsDirty();
+    }));
+
+    const sent = Number(sum.sent) || 0;
+    const answered = Number(sum.answered) || 0;
+    const rate = fmtPct(answered, sent);
+    $("survey-stats").replaceChildren(
+      ...[["Отправлено", fmtNum(sent)], ["Ответили", fmtNum(answered)], ["Отклик", rate]].map(([lbl, val]) =>
+        el("div", { class: "ref-stat" },
+          el("div", { class: "muted small", text: lbl }),
+          el("div", { class: "ref-stat-val", text: val }))));
+
+    const barsBox = $("survey-bars");
+    barsBox.replaceChildren();
+    const statOpts = Array.isArray(sum.options) && sum.options.length ? sum.options : (sv.options || []).map((o) => ({ id: o.id, label: o.label, count: 0 }));
+    for (const st of statOpts) {
+      const cnt = Number(st.count) || 0;
+      const pct = answered > 0 ? Math.round((cnt / answered) * 100) : 0;
+      barsBox.append(el("div", { class: "survey-bar-row" },
+        el("div", { class: "survey-bar-head" },
+          el("span", { text: st.label || st.id }),
+          el("span", { class: "muted", text: `${fmtNum(cnt)} (${pct}%)` })),
+        el("div", { class: "survey-bar-track" },
+          el("div", { class: "survey-bar-fill", style: `width:${cnt > 0 ? Math.max(4, pct) : 0}%` }))));
+    }
+
+    const recentBox = $("survey-recent");
+    recentBox.replaceChildren();
+    const recent = Array.isArray(sum.recent) ? sum.recent : [];
+    if (recent.length) {
+      recentBox.append(el("details", {},
+        el("summary", { class: "small muted", text: `Последние ответы (${recent.length})` }),
+        el("div", { class: "stack gap-top-sm" }, ...recent.slice(0, 10).map((r) =>
+          el("div", { class: "row between wrap small" },
+            el("span", {}, el("b", { text: r.name || ("ID " + r.tg_id) }), el("span", { class: "muted", text: " → " }), el("span", { text: r.label || r.option_id })),
+            el("span", { class: "muted", text: ago(r.at) }))))));
+    }
+
+    const optBox = $("survey-options");
+    optBox.replaceChildren();
+    const opts = sv.options || [];
+    $("survey-opt-add").disabled = opts.length >= 6;
+    opts.forEach((o, idx) => {
+      const lblIn = el("input", { type: "text", maxlength: "48", value: o.label || "", placeholder: "Текст кнопки (до 48 симв.)" });
+      lblIn.oninput = () => {
+        o.label = lblIn.value;
+        onSettingsDirty();
+        if (previewMode === "survey" && isVisible()) syncSurveyPreview();
+      };
+
+      const actSel = el("select");
+      for (const [val, txt] of SURVEY_ACTIONS) actSel.append(el("option", { value: val, text: txt }));
+      actSel.value = o.action || "";
+      actSel.onchange = () => { o.action = actSel.value; onSettingsDirty(); };
+
+      const replyIn = el("textarea", { rows: "2", maxlength: "1500", placeholder: "Ответ после нажатия (Markdown)" });
+      replyIn.value = o.reply || "";
+      replyIn.oninput = () => { o.reply = replyIn.value; onSettingsDirty(); };
+
+      const rmBtn = opts.length > 2 ? el("button", {
+        type: "button",
+        class: "btn tiny danger",
+        text: "Убрать",
+        onclick: () => {
+          opts.splice(idx, 1);
+          onSettingsDirty();
+          renderSurvey();
+          if (previewMode === "survey" && isVisible()) syncSurveyPreview();
+        },
+      }) : null;
+
+      optBox.append(el("div", { class: "survey-opt-card" },
+        el("div", { class: "row between wrap" },
+          el("div", { class: "row wrap" }, el("b", { class: "small", text: `Кнопка #${idx + 1}` }), el("code", { class: "small muted", text: o.id })),
+          rmBtn),
+        el("div", { class: "grid-2" },
+          el("div", { class: "field" }, el("label", { class: "small", text: "Подпись кнопки" }), lblIn),
+          el("div", { class: "field" }, el("label", { class: "small", text: "Кнопка в ответном сообщении" }), actSel)),
+        el("div", { class: "field" }, el("label", { class: "small", text: "Ответ на этот выбор" }), replyIn)));
+    });
   }
 
   function resolveWelcomeScreen() {
@@ -466,6 +636,10 @@ window.GrowthTab = (() => {
   }
 
   function syncPreview() {
+    if (previewMode === "survey") {
+      syncSurveyPreview();
+      return;
+    }
     const active = campaigns.find((c) => c.code === selectedCode) || campaigns[0] || null;
     const welcome = resolveWelcomeScreen();
     const codeLabel = active ? `ad_${active.code}` : "ad_post_ny";
@@ -536,10 +710,12 @@ window.GrowthTab = (() => {
     }
   }
 
-  function init(openRefCb) {
+  function init(openRefCb, dirtyCb) {
     if (openRefCb) onOpenReferral = openRefCb;
+    if (dirtyCb) onSettingsDirty = dirtyCb;
 
     $("utm-code").oninput = () => {
+      previewMode = "utm";
       showUtmError("");
       updateLinkPreview();
     };
@@ -559,6 +735,63 @@ window.GrowthTab = (() => {
     $("utm-search").oninput = renderList;
     $("growth-open-ref").onclick = () => onOpenReferral();
     $("utm-goto-ref-username").onclick = () => onOpenReferral();
+
+    $("survey-enabled").onchange = () => {
+      const sv = ensureSurvey();
+      if (!sv) return;
+      sv.enabled = $("survey-enabled").checked;
+      onSettingsDirty();
+      renderSurvey();
+    };
+    $("survey-delay").oninput = () => {
+      const sv = ensureSurvey();
+      if (!sv) return;
+      sv.delay_hours = Math.max(1, Math.min(720, Math.trunc(Number($("survey-delay").value) || 48)));
+      onSettingsDirty();
+      if (previewMode === "survey" && isVisible()) syncSurveyPreview();
+    };
+    $("survey-alert").onchange = () => {
+      const sv = ensureSurvey();
+      if (!sv) return;
+      sv.alert_admin = $("survey-alert").checked;
+      onSettingsDirty();
+    };
+    $("survey-question").oninput = () => {
+      const sv = ensureSurvey();
+      if (!sv) return;
+      sv.question = $("survey-question").value;
+      previewMode = "survey";
+      onSettingsDirty();
+      if (isVisible()) syncSurveyPreview();
+    };
+    $("survey-preview-btn").onclick = () => {
+      previewMode = "survey";
+      syncSurveyPreview();
+    };
+    $("survey-opt-add").onclick = () => {
+      const sv = ensureSurvey();
+      if (!sv || sv.options.length >= 6) return;
+      const used = new Set(sv.options.map((o) => o.id));
+      let n = sv.options.length + 1;
+      while (used.has("opt" + n)) n++;
+      sv.options.push({ id: "opt" + n, label: "Другая причина", reply: "Спасибо за обратную связь 🙏", action: "menu" });
+      onSettingsDirty();
+      renderSurvey();
+      if (previewMode === "survey" && isVisible()) syncSurveyPreview();
+    };
+    $("survey-reset").onclick = () => {
+      ask($("survey-reset"), "Сбросить счётчики и список последних ответов опроса?", async () => {
+        const r = await rpc("POST", "/survey/reset", {}, 15000);
+        if (r.status === 200 && r.body && r.body.survey_summary) {
+          if (view) view.survey_summary = r.body.survey_summary;
+          renderSurvey();
+          toast("Статистика опроса сброшена");
+        } else {
+          K.showError(failText(r));
+        }
+      }, "Сбросить");
+    };
+
     updateLinkPreview();
   }
 
@@ -582,6 +815,7 @@ window.GrowthTab = (() => {
       renderList();
     }
     renderReferralSummary();
+    renderSurvey();
     if (isVisible()) syncPreview();
   }
 
@@ -589,6 +823,7 @@ window.GrowthTab = (() => {
     settingsRef = s;
     updateLinkPreview();
     renderReferralSummary();
+    renderSurvey();
   }
 
   return { init, applyView, syncSettings, syncPreview };

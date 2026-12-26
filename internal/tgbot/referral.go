@@ -132,6 +132,106 @@ func formatRefEarned(w *words, rc plus.ReferralConfig, p plus.RefProfile) string
 	return w.days(int(p.EarnedDays))
 }
 
+func formatGoalReward(w *words, rc plus.ReferralConfig) string {
+	if !rc.GoalEnabled {
+		return ""
+	}
+	if rc.EffectiveMode() == "balance" {
+		if rc.GoalRewardRub > 0 {
+			return fmt.Sprintf("+%d ₽", rc.GoalRewardRub)
+		}
+		return ""
+	}
+	if rc.GoalRewardDays > 0 {
+		return "+" + w.days(int(rc.GoalRewardDays))
+	}
+	return ""
+}
+
+func formatGoalBar(current, target int64) string {
+	if target <= 0 {
+		return ""
+	}
+	slots := int(target)
+	filled := int(current)
+	if slots > 10 {
+		slots = 10
+		filled = int((current*10 + target/2) / target)
+	}
+	filled = min(slots, max(0, filled))
+	return strings.Repeat("▰", filled) + strings.Repeat("▱", slots-filled)
+}
+
+func formatFriendsWord(w *words, n int64) string {
+	if w == &en {
+		if n == 1 {
+			return "1 friend"
+		}
+		return fmt.Sprintf("%d friends", n)
+	}
+	rem100 := n % 100
+	rem10 := n % 10
+	switch {
+	case rem100 >= 11 && rem100 <= 14:
+		return fmt.Sprintf("%d друзей", n)
+	case rem10 == 1:
+		return fmt.Sprintf("%d друг", n)
+	case rem10 >= 2 && rem10 <= 4:
+		return fmt.Sprintf("%d друга", n)
+	default:
+		return fmt.Sprintf("%d друзей", n)
+	}
+}
+
+func formatGoalBlock(w *words, rc plus.ReferralConfig, prof plus.RefProfile) (bar, progress, targetStr, leftStr, rewardStr, block string) {
+	if !rc.GoalEnabled || rc.GoalTarget <= 0 {
+		return "", "", "", "", "", ""
+	}
+	cur, tgt, left, completed := plus.GoalProgress(rc, prof)
+	bar = formatGoalBar(cur, tgt)
+	progress = fmt.Sprintf("%d/%d", cur, tgt)
+	targetStr = strconv.FormatInt(tgt, 10)
+	leftStr = strconv.FormatInt(left, 10)
+	rewardStr = formatGoalReward(w, rc)
+	if rewardStr == "" {
+		return bar, progress, targetStr, leftStr, "", ""
+	}
+	if completed {
+		if w == &en {
+			block = fmt.Sprintf("🏆 Goal reached (%s): bonus %s unlocked!", progress, rewardStr)
+		} else {
+			block = fmt.Sprintf("🏆 Бонусная цель выполнена (%s): бонус %s получен!", progress, rewardStr)
+		}
+		return bar, progress, targetStr, leftStr, rewardStr, block
+	}
+	if w == &en {
+		block = fmt.Sprintf("🎯 Bonus goal: %s %s — %s left for %s", bar, progress, formatFriendsWord(w, left), rewardStr)
+	} else {
+		block = fmt.Sprintf("🎯 Бонусная цель: %s %s — ещё %s до %s", bar, progress, formatFriendsWord(w, left), rewardStr)
+	}
+	return bar, progress, targetStr, leftStr, rewardStr, block
+}
+
+func renderShareText(w *words, rc plus.ReferralConfig, brand, rewardStr, friendStr, goalReward string) string {
+	shareText := rc.ShareText
+	if shareText == "" {
+		if w == &en {
+			shareText = fmt.Sprintf("Try %s — fast and reliable VPN!", brand)
+		} else {
+			shareText = fmt.Sprintf("Попробуй %s — быстрый и стабильный VPN!", brand)
+		}
+		return shareText
+	}
+	r := strings.NewReplacer(
+		"{brand}", brand,
+		"{ref_reward}", rewardStr,
+		"{friend_bonus}", friendStr,
+		"{ref_goal_reward}", goalReward,
+		"{ref_goal_target}", strconv.FormatInt(rc.GoalTarget, 10),
+	)
+	return strings.TrimSpace(r.Replace(shareText))
+}
+
 // referralScreen draws the subscriber's personal referral screen (callback "rf").
 func (b *Bot) referralScreen(ctx context.Context, cfg Config, w *words, chat int64, notice string) (string, *tgate.Keyboard) {
 	back := []tgate.Button{{Text: w.back, CallbackData: "m"}}
@@ -155,21 +255,29 @@ func (b *Bot) referralScreen(ctx context.Context, cfg Config, w *words, chat int
 		refLink = "https://t.me/" + username + "?start=ref_" + code
 	}
 
+	brand := b.brand(ctx)
 	rewardStr := formatRefReward(w, rc)
 	friendStr := formatFriendBonus(w, rc)
 	earnedStr := formatRefEarned(w, rc, prof)
+	goalBar, goalProgress, goalTarget, goalLeft, goalReward, goalBlock := formatGoalBlock(w, rc, prof)
 	vars := map[string]string{
-		"brand":           b.brand(ctx),
-		"first_name":      b.firstName(chat),
-		"ref_link":        refLink,
-		"ref_code":        code,
-		"ref_invited":     strconv.FormatInt(prof.Invited, 10),
-		"ref_paid":        strconv.FormatInt(prof.Paid, 10),
-		"ref_earned":      earnedStr,
-		"ref_earned_days": w.days(int(prof.EarnedDays)),
-		"ref_earned_rub":  w.price(prof.EarnedMinor, "RUB"),
-		"ref_reward":      rewardStr,
-		"friend_bonus":    friendStr,
+		"brand":             brand,
+		"first_name":        b.firstName(chat),
+		"ref_link":          refLink,
+		"ref_code":          code,
+		"ref_invited":       strconv.FormatInt(prof.Invited, 10),
+		"ref_paid":          strconv.FormatInt(prof.Paid, 10),
+		"ref_earned":        earnedStr,
+		"ref_earned_days":   w.days(int(prof.EarnedDays)),
+		"ref_earned_rub":    w.price(prof.EarnedMinor, "RUB"),
+		"ref_reward":        rewardStr,
+		"friend_bonus":      friendStr,
+		"ref_goal_bar":      goalBar,
+		"ref_goal_progress": goalProgress,
+		"ref_goal_target":   goalTarget,
+		"ref_goal_left":     goalLeft,
+		"ref_goal_reward":   goalReward,
+		"ref_goal_block":    goalBlock,
 	}
 
 	var text string
@@ -186,6 +294,9 @@ func (b *Bot) referralScreen(ctx context.Context, cfg Config, w *words, chat int
 			lines = append(lines, "",
 				fmt.Sprintf("👥 Invited: <b>%d</b> · Paid: <b>%d</b>", prof.Invited, prof.Paid),
 				fmt.Sprintf("✨ Earned: <b>%s</b>", html.EscapeString(earnedStr)))
+			if goalBlock != "" {
+				lines = append(lines, "", html.EscapeString(goalBlock))
+			}
 			if refLink != "" {
 				lines = append(lines, "", "Your link:\n<code>"+html.EscapeString(refLink)+"</code>")
 			} else {
@@ -201,6 +312,9 @@ func (b *Bot) referralScreen(ctx context.Context, cfg Config, w *words, chat int
 				fmt.Sprintf("├ 👥 Перешли по ссылке: <b>%d</b>", prof.Invited),
 				fmt.Sprintf("├ 💳 Оплатили подписку: <b>%d</b>", prof.Paid),
 				fmt.Sprintf("└ ✨ Получено бонусов: <b>%s</b>", html.EscapeString(earnedStr)))
+			if goalBlock != "" {
+				lines = append(lines, "", html.EscapeString(goalBlock))
+			}
 			if refLink != "" {
 				lines = append(lines, "", "Твоя ссылка:\n<code>"+html.EscapeString(refLink)+"</code>")
 			} else {
@@ -212,28 +326,53 @@ func (b *Bot) referralScreen(ctx context.Context, cfg Config, w *words, chat int
 
 	rows := [][]tgate.Button{}
 	if refLink != "" {
-		shareText := rc.ShareText
-		if shareText == "" {
-			if w == &en {
-				shareText = fmt.Sprintf("Try %s — fast and reliable VPN!", b.brand(ctx))
-			} else {
-				shareText = fmt.Sprintf("Попробуй %s — быстрый и стабильный VPN!", b.brand(ctx))
-			}
-		}
-		shareURL := "https://t.me/share/url?url=" + url.QueryEscape(refLink) + "&text=" + url.QueryEscape(shareText)
+		shareText := renderShareText(w, rc, brand, rewardStr, friendStr, goalReward)
 		shareLbl := "📤 Поделиться с другом"
 		copyLbl := "📋 Скопировать ссылку"
 		if w == &en {
 			shareLbl = "📤 Share with a friend"
 			copyLbl = "📋 Copy link"
 		}
+		var shareBtn tgate.Button
+		if b.d.Client != nil && b.d.Client.ShareURLDenied() {
+			shareBtn = tgate.Button{Text: shareLbl, CallbackData: "rf:share"}
+		} else {
+			shareURL := "https://t.me/share/url?url=" + url.QueryEscape(refLink) + "&text=" + url.QueryEscape(shareText)
+			shareBtn = tgate.Button{Text: shareLbl, URL: shareURL}
+		}
 		rows = append(rows,
-			[]tgate.Button{{Text: shareLbl, URL: shareURL}},
+			[]tgate.Button{shareBtn},
 			[]tgate.Button{{Text: copyLbl, CopyText: &tgate.CopyText{Text: refLink}}},
 		)
 	}
 	rows = append(rows, back)
 	return text, &tgate.Keyboard{InlineKeyboard: rows}
+}
+
+// sendReferralShareCard sends a clean forwardable invite message containing the subscriber's
+// personal bot link (used when Mikan's Bot API proxy blocks t.me/share/url).
+func (b *Bot) sendReferralShareCard(ctx context.Context, w *words, chat int64) {
+	if !b.referralEnabled() {
+		return
+	}
+	rc := b.referralConfig()
+	acc := ""
+	if g, ok := b.d.Backend.(ReferralGranter); ok {
+		acc = g.AccountHandle(chat)
+	}
+	code := b.x.e.Referrals.CodeFor(chat, acc)
+	username := b.botUsername(ctx)
+	if username == "" || code == "" {
+		return
+	}
+	refLink := "https://t.me/" + username + "?start=ref_" + code
+	brand := b.brand(ctx)
+	shareText := renderShareText(w, rc, brand, formatRefReward(w, rc), formatFriendBonus(w, rc), formatGoalReward(w, rc))
+	text := html.EscapeString(shareText) + "\n\n" + html.EscapeString(refLink)
+	b.d.Outbox.Reply(chat, "refshare:"+strconv.FormatInt(chat, 10), 1, func(ctx context.Context, c *tgate.Client) error {
+		_, err := c.Send(ctx, chat, text, nil, false)
+		return err
+	})
 }
 
 // processReferralReward grants referral bonuses to inviter (and optionally friend) after a real subscription payment.
@@ -316,6 +455,7 @@ func (b *Bot) processReferralReward(ctx context.Context, noticeID, tgID int64, p
 		}
 		b.x.e.Referrals.CommitReward(payKey, tgID, inviterTgID, 0, minor, now)
 		b.notifyReferralInviter(inviterTgID, w, rc, brand, 0, minor)
+		b.maybeGrantReferralGoal(ctx, granter, inviterTgID, w, rc, brand, now)
 
 		if isFirst && rc.FriendBalanceRub > 0 {
 			if friendAcc := b.resolveAccountHandle(ctx, tgID, granter); friendAcc != "" {
@@ -354,6 +494,7 @@ func (b *Bot) processReferralReward(ctx context.Context, noticeID, tgID int64, p
 	}
 	b.x.e.Referrals.CommitReward(payKey, tgID, inviterTgID, days, 0, now)
 	b.notifyReferralInviter(inviterTgID, w, rc, brand, days, 0)
+	b.maybeGrantReferralGoal(ctx, granter, inviterTgID, w, rc, brand, now)
 
 	if isFirst && rc.FriendBonusDays > 0 && u.ID > 0 {
 		if err := granter.ExtendUser(ctx, u.ID, rc.FriendBonusDays, "ref:fr:"+payKey); err != nil {
@@ -494,6 +635,95 @@ func (b *Bot) notifyReferralFriend(friendTgID int64, w *words, rc plus.ReferralC
 	}
 	b.d.Outbox.Notice(friendTgID, func(ctx context.Context, c *tgate.Client) error {
 		_, err := c.Send(ctx, friendTgID, text, nil, false)
+		return err
+	}, nil)
+}
+
+func (b *Bot) maybeGrantReferralGoal(ctx context.Context, granter ReferralGranter, inviterTgID int64, w *words, rc plus.ReferralConfig, brand string, now int64) {
+	if !rc.GoalEnabled || rc.GoalTarget <= 0 || b.x == nil || b.x.e.Referrals == nil {
+		return
+	}
+	prof := b.x.e.Referrals.Profile(inviterTgID)
+	step, due := plus.NextGoalStep(rc, prof)
+	if !due {
+		return
+	}
+	goalKey := fmt.Sprintf("goal:%d:%d", inviterTgID, step)
+	if !b.x.e.Referrals.ClaimGoal(goalKey, inviterTgID) {
+		return
+	}
+	if rc.EffectiveMode() == "balance" {
+		minor := rc.GoalRewardRub * 100
+		if minor <= 0 || !granter.HasScope("balance:credit") {
+			b.x.e.Referrals.ReleaseGoal(goalKey)
+			return
+		}
+		inviterAcc := b.resolveAccountHandle(ctx, inviterTgID, granter)
+		if inviterAcc == "" {
+			b.x.e.Referrals.ReleaseGoal(goalKey)
+			return
+		}
+		reason := fmt.Sprintf("Referral goal bonus (%d friends, #%d)", rc.GoalTarget, step)
+		if err := granter.CreditBalance(ctx, inviterAcc, minor, "RUB", reason, "ref:"+goalKey); err != nil {
+			b.d.Log.Warn("referral: goal CreditBalance failed", "inviter", inviterTgID, "step", step, "err", err)
+			b.x.e.Referrals.ReleaseGoal(goalKey)
+			return
+		}
+		b.x.e.Referrals.CommitGoal(goalKey, inviterTgID, step, 0, minor, now)
+		b.notifyReferralGoal(inviterTgID, w, rc, brand, 0, minor)
+		return
+	}
+	days := rc.GoalRewardDays
+	if days <= 0 || !granter.HasScope("users:grant") {
+		b.x.e.Referrals.ReleaseGoal(goalKey)
+		return
+	}
+	targetSub, found := b.pickInviterSub(ctx, inviterTgID, rc.ShouldReviveExpired())
+	if !found {
+		b.x.e.Referrals.ReleaseGoal(goalKey)
+		return
+	}
+	if err := granter.ExtendUser(ctx, targetSub.ID, days, "ref:"+goalKey); err != nil {
+		b.d.Log.Warn("referral: goal ExtendUser failed", "inviter", inviterTgID, "sub", targetSub.ID, "step", step, "err", err)
+		b.x.e.Referrals.ReleaseGoal(goalKey)
+		return
+	}
+	b.x.e.Referrals.CommitGoal(goalKey, inviterTgID, step, days, 0, now)
+	b.notifyReferralGoal(inviterTgID, w, rc, brand, days, 0)
+}
+
+func (b *Bot) notifyReferralGoal(inviterTgID int64, w *words, rc plus.ReferralConfig, brand string, days, minor int64) {
+	rewardText := ""
+	if minor > 0 {
+		rewardText = w.price(minor, "RUB")
+	} else {
+		rewardText = "+" + w.days(int(days))
+	}
+	var text string
+	if rc.GoalNotifyText != "" {
+		text = render(rc.GoalNotifyText, map[string]string{
+			"brand":           brand,
+			"first_name":      b.firstName(inviterTgID),
+			"reward":          rewardText,
+			"days":            w.days(int(days)),
+			"amount":          w.price(minor, "RUB"),
+			"ref_goal_target": strconv.FormatInt(rc.GoalTarget, 10),
+		})
+	} else if w == &en {
+		if minor > 0 {
+			text = fmt.Sprintf("🏆 Goal reached (%d friends)! Extra bonus <b>%s</b> has been credited to your balance!", rc.GoalTarget, html.EscapeString(rewardText))
+		} else {
+			text = fmt.Sprintf("🏆 Goal reached (%d friends)! Extra bonus <b>%s</b> added to your subscription!", rc.GoalTarget, html.EscapeString(rewardText))
+		}
+	} else {
+		if minor > 0 {
+			text = fmt.Sprintf("🏆 Бонусная цель достигнута (%s)! На твой баланс дополнительно начислено <b>%s</b>!", html.EscapeString(formatFriendsWord(w, rc.GoalTarget)), html.EscapeString(rewardText))
+		} else {
+			text = fmt.Sprintf("🏆 Бонусная цель достигнута (%s)! К твоей подписке дополнительно добавлено <b>%s</b>!", html.EscapeString(formatFriendsWord(w, rc.GoalTarget)), html.EscapeString(rewardText))
+		}
+	}
+	b.d.Outbox.Notice(inviterTgID, func(ctx context.Context, c *tgate.Client) error {
+		_, err := c.Send(ctx, inviterTgID, text, nil, false)
 		return err
 	}, nil)
 }
