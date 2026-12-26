@@ -75,6 +75,8 @@ var ErrBalanceLow = errors.New("balance_low")
 
 var ErrBalanceOff = errors.New("balance_off")
 
+var ErrPriceChanged = errors.New("price_changed")
+
 // Available says which providers can take a payment right now: selling on, Stars with
 // the bot running, balance, and the adapters that are on, set up and running.
 type Available struct {
@@ -100,6 +102,31 @@ func (a Available) has(provider string) bool {
 	return id != "" && slices.Contains(a.Addons, id)
 }
 
+// Restrict narrows a to the payment methods present in methods (e.g. from one v3 offer's prices).
+// Empty methods keeps a as is so callers without per-offer method lists stay unchanged.
+func (a Available) Restrict(methods []string) Available {
+	if len(methods) == 0 {
+		return a
+	}
+	out := Available{}
+	for _, m := range methods {
+		m = strings.TrimSpace(m)
+		switch m {
+		case "":
+		case Stars:
+			out.Stars = true
+		case Balance:
+			out.Balance = true
+		default:
+			id := strings.TrimPrefix(m, AddonPrefix)
+			if !slices.Contains(out.Addons, id) {
+				out.Addons = append(out.Addons, id)
+			}
+		}
+	}
+	return out
+}
+
 // Offer is a tariff on sale with the terms a buyer can pay for now. Stars and Rub are
 // those of the first of Terms.
 type Offer struct {
@@ -112,9 +139,10 @@ type Offer struct {
 
 // OfferTerm is a term of a tariff on sale with the prices the available providers take.
 type OfferTerm struct {
-	Days  int64
-	Stars int64 // 0: not for Stars
-	Rub   int64 // kopecks; 0: not for rubles
+	Days    int64
+	Stars   int64    // 0: not for Stars
+	Rub     int64    // kopecks; 0: not for rubles
+	Methods []string // optional per-offer methods (Mikan v3 offer.prices)
 }
 
 // Term is the offer's term of so many days; nil days: the tariff's first term, the one an
@@ -289,13 +317,15 @@ const (
 
 // DeviceOffer is one more device a subscription can buy now.
 type DeviceOffer struct {
-	Limit  int64 // the places the subscription has now
-	Extra  int64 // how many of them were bought
-	Max    int64 // how many the tariff lets buy
-	Stars  int64
-	Rub    int64 // kopecks
-	Keep   bool  // they stay with renewals; else until Expiry
-	Expiry sql.NullInt64
+	Limit   int64 // the places the subscription has now
+	Extra   int64 // how many of them were bought
+	Max     int64 // how many the tariff lets buy
+	Stars   int64
+	Rub     int64 // kopecks
+	Keep    bool  // they stay with renewals; else until Expiry
+	ByDays  bool  // price is prorated by remaining term days (min 7 days; Mikan 0.5.4.0 #520)
+	Expiry  sql.NullInt64
+	Methods []string // optional per-offer methods (Mikan v3 offer.prices)
 }
 
 // DeviceRequest: who buys one more device for which subscription with what.
@@ -309,10 +339,11 @@ type DeviceRequest struct {
 // providers take.
 type PackageOffer struct {
 	Package db.TrafficPackage
-	Pool    string // the pool's name; "" for the main traffic
-	Summary string // optional panel-rendered summary (Mikan v3 api.Offer.Summary)
-	Stars   int64  // 0: not for Stars
-	Rub     int64  // kopecks; 0: not for rubles
+	Pool    string   // the pool's name; "" for the main traffic
+	Summary string   // optional panel-rendered summary (Mikan v3 api.Offer.Summary)
+	Stars   int64    // 0: not for Stars
+	Rub     int64    // kopecks; 0: not for rubles
+	Methods []string // optional per-offer methods (Mikan v3 offer.prices)
 }
 
 // PackageRequest: the owner of subscription UserID buys a package with Provider.
@@ -373,9 +404,10 @@ var ErrTrialUsed = errors.New("trial_used")
 // TrialOffer is the priced trial an account may buy: its tariff and the prices the
 // available providers take (0: not for that currency).
 type TrialOffer struct {
-	Tariff db.Tariff
-	Stars  int64
-	Rub    int64 // kopecks
+	Tariff  db.Tariff
+	Stars   int64
+	Rub     int64    // kopecks
+	Methods []string // optional per-offer methods (Mikan v3 offer.prices)
 }
 
 // validAddonID is mikan's addons.ValidID: adapter ids are path and provider-name safe.

@@ -65,17 +65,38 @@ func (b *Bot) extraDevice(ctx context.Context, w *words, chat int64, u db.User, 
 	if !ok {
 		return html.EscapeString(w.deviceGone), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 	}
+	byDays := o.ByDays
+	if !byDays && u.TariffID.Valid {
+		if t, err := b.d.Backend.Tariff(ctx, u.TariffID.Int64); err == nil {
+			byDays = t.DevicePriceByDays
+		}
+	}
 	termNote := ""
 	shortWarn := ""
 	switch {
 	case o.Keep:
-		termNote = w.deviceKeep
+		if byDays && (w.deviceKeep == ru.deviceKeep || w.deviceKeep == en.deviceKeep) {
+			if u.ExpiresAt.Valid {
+				termNote = w.deviceKeepByDays
+			} else {
+				termNote = w.deviceKeepByDaysForever
+			}
+		} else {
+			termNote = w.deviceKeep
+		}
 	case o.Expiry.Valid:
 		expTime := time.Unix(o.Expiry.Int64, 0).UTC()
 		termNote = fmt.Sprintf(w.deviceUntil, w.date(expTime))
+		if byDays && w.deviceByDaysNote != "" {
+			termNote += "\n" + w.deviceByDaysNote
+		}
 		if rem := expTime.Sub(b.d.Now()); rem > 0 && rem < deviceShortWarnWindow && w.deviceShortWarn != "" {
 			daysLeft := max(1, int((rem+24*time.Hour-time.Second)/(24*time.Hour)))
-			shortWarn = fmt.Sprintf(w.deviceShortWarn, w.days(daysLeft))
+			warnTpl := w.deviceShortWarn
+			if byDays && (w.deviceShortWarn == ru.deviceShortWarn || w.deviceShortWarn == en.deviceShortWarn) {
+				warnTpl = w.deviceShortWarnByDays
+			}
+			shortWarn = fmt.Sprintf(warnTpl, w.days(daysLeft))
 		}
 	}
 	left := o.Max - o.Extra
@@ -84,7 +105,7 @@ func (b *Bot) extraDevice(ctx context.Context, w *words, chat int64, u db.User, 
 		leftNote = fmt.Sprintf(w.deviceLeft, left)
 	}
 	prefix := "ep:" + strconv.FormatInt(u.ID, 10) + ":"
-	payRows := w.payButtons(prefix, o.Stars, o.Rub, av, b.addonName(ctx))
+	payRows := w.payButtons(prefix, o.Stars, o.Rub, av.Restrict(o.Methods), b.addonName(ctx))
 	if fromDevices {
 		for i := range payRows {
 			for j := range payRows[i] {

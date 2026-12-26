@@ -44,10 +44,36 @@ func (p *Problem) Error() string {
 	return fmt.Sprintf("mikan v3 HTTP %d: %s", p.Status, p.Title)
 }
 
-// IsCode reports whether err is a *Problem with the given machine detail code.
+// RefusalReason returns the machine refusal reason (errors[0].value) for a
+// 409 account_refused problem, or "" for any other problem.
+func (p *Problem) RefusalReason() string {
+	if p == nil || p.Detail != "account_refused" || len(p.Errors) == 0 {
+		return ""
+	}
+	s, _ := p.Errors[0].Value.(string)
+	return s
+}
+
+// RefusalReason extracts the account_refused reason from err, or "" if err is not one.
+func RefusalReason(err error) string {
+	var p *Problem
+	if !errors.As(err, &p) {
+		return ""
+	}
+	return p.RefusalReason()
+}
+
+// IsCode reports whether err is a *Problem with the given machine detail code
+// or an account_refused problem whose errors[0].value matches code.
 func IsCode(err error, code string) bool {
 	var p *Problem
-	return errors.As(err, &p) && p.Detail == code
+	if !errors.As(err, &p) {
+		return false
+	}
+	if p.Detail == code {
+		return true
+	}
+	return p.Detail == "account_refused" && p.RefusalReason() == code
 }
 
 // IsHTTPStatus reports whether err is a *Problem with the given HTTP status.

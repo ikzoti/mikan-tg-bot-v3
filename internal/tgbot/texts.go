@@ -56,7 +56,8 @@ type words struct {
 	refundedNew, refundedRenew, refundedPackage, refundedDevice, refundedGone string
 
 	// One more device.
-	buyDevice, deviceTitle, deviceNow, deviceKeep, deviceUntil, deviceLeft, deviceShortWarn, payDevice, deviceGone, paidDevice string
+	buyDevice, deviceTitle, deviceNow, deviceKeep, deviceKeepByDays, deviceKeepByDaysForever, deviceUntil, deviceByDaysNote, deviceLeft, deviceShortWarn, deviceShortWarnByDays, payDevice, deviceGone, paidDevice string
+	priceChanged                                                                                                                                                                                                    string
 
 	// Balance and top-up (Mikan v3).
 	payBalance, balanceLow, balanceOff, balanceBtn, balanceTitle, balanceHint          string
@@ -160,16 +161,21 @@ var ru = words{
 	paidPackage:  "✅ Оплата получена — пакет «%s» начислен на подписку «%s».",
 	plusPackages: "%s + пакеты %s",
 
-	buyDevice:   "📱 Докупить устройство",
-	deviceTitle: "Ещё одно устройство для подписки «%s»",
-	deviceNow:   "Сейчас устройств: %d, станет %d.",
-	deviceKeep:  "Устройство останется и при продлении: продление будет дороже на его цену.",
-	deviceUntil:     "Устройство действует до конца срока: %s.",
-	deviceLeft:      "Можно докупить ещё: %d.",
-	deviceShortWarn: "⚠️ До конца подписки осталось %s — доп. устройство действует только до её окончания. Выгоднее сначала продлить подписку, а потом докупить слот.",
-	payDevice:   "устройство добавится",
-	deviceGone:  "Докупить устройство сейчас нельзя.",
-	paidDevice:  "✅ Оплата получена — к подписке «%s» добавлено устройство, теперь их %d.",
+	buyDevice:               "📱 Докупить устройство",
+	deviceTitle:             "Ещё одно устройство для подписки «%s»",
+	deviceNow:               "Сейчас устройств: %d, станет %d.",
+	deviceKeep:              "Устройство останется и при продлении: продление будет дороже на его цену.",
+	deviceKeepByDays:        "Устройство останется и при продлении: цена сейчас рассчитана за оставшиеся дни срока (минимум 7 дней), а при продлении — за выбранный срок.",
+	deviceKeepByDaysForever: "Устройство останется и при продлении: при продлении его стоимость считается за выбранный срок.",
+	deviceUntil:             "Устройство действует до конца срока: %s.",
+	deviceByDaysNote:        "Цена рассчитана за оставшиеся дни срока (минимум 7 дней).",
+	deviceLeft:              "Можно докупить ещё: %d.",
+	deviceShortWarn:         "⚠️ До конца подписки осталось %s — доп. устройство действует только до её окончания. Выгоднее сначала продлить подписку, а потом докупить слот.",
+	deviceShortWarnByDays:   "⚠️ До конца подписки осталось %s — оплата берётся минимум за 7 дней, а устройство действует только до её окончания. Выгоднее сначала продлить подписку, а потом докупить слот.",
+	payDevice:               "устройство добавится",
+	deviceGone:              "Докупить устройство сейчас нельзя.",
+	paidDevice:              "✅ Оплата получена — к подписке «%s» добавлено устройство, теперь их %d.",
+	priceChanged:            "Цена или условия изменились. Вернитесь назад и откройте экран заново, чтобы увидеть актуальную сумму.",
 
 	refundedNew:     "↩️ Платёж за тариф «%s» возвращён. Подписка «%s» отключена.",
 	refundedRenew:   "↩️ Платёж за продление «%s» возвращён. Срок подписки «%s» уменьшен. Окончание: %s.",
@@ -299,16 +305,21 @@ var en = words{
 	paidPackage:  "✅ Payment received — package “%s” is added to subscription “%s”.",
 	plusPackages: "%s + packages %s",
 
-	buyDevice:   "📱 Buy one more device",
-	deviceTitle: "One more device for subscription “%s”",
-	deviceNow:   "Devices now: %d, then %d.",
-	deviceKeep:  "The device stays with renewals: they cost its price more.",
-	deviceUntil:     "The device lasts until the term ends: %s.",
-	deviceLeft:      "You can buy %d more.",
-	deviceShortWarn: "⚠️ Only %s left on this subscription — the extra device ends with it. Renew first before adding a device.",
-	payDevice:   "the device is added",
-	deviceGone:  "One more device cannot be bought now.",
-	paidDevice:  "✅ Payment received — a device is added to subscription “%s”, %d in all now.",
+	buyDevice:               "📱 Buy one more device",
+	deviceTitle:             "One more device for subscription “%s”",
+	deviceNow:               "Devices now: %d, then %d.",
+	deviceKeep:              "The device stays with renewals: they cost its price more.",
+	deviceKeepByDays:        "The device stays with renewals: today's price is for the remaining days (7-day minimum), and renewals price it for the chosen term.",
+	deviceKeepByDaysForever: "The device stays with renewals: renewals price it for the chosen term.",
+	deviceUntil:             "The device lasts until the term ends: %s.",
+	deviceByDaysNote:        "Price is prorated for the remaining days (7-day minimum).",
+	deviceLeft:              "You can buy %d more.",
+	deviceShortWarn:         "⚠️ Only %s left on this subscription — the extra device ends with it. Renew first before adding a device.",
+	deviceShortWarnByDays:   "⚠️ Only %s left on this subscription — the minimum charge is 7 days, and the extra device ends with it. Renew first before adding a device.",
+	payDevice:               "the device is added",
+	deviceGone:              "One more device cannot be bought now.",
+	paidDevice:              "✅ Payment received — a device is added to subscription “%s”, %d in all now.",
+	priceChanged:            "The price or terms have changed. Go back and open the screen again to see the updated amount.",
 
 	refundedNew:     "↩️ The payment for plan “%s” is refunded. Subscription “%s” is turned off.",
 	refundedRenew:   "↩️ The payment for the renewal “%s” is refunded. The term of subscription “%s” is shortened. Ends: %s.",

@@ -64,12 +64,36 @@ func (b *Bot) offers(ctx context.Context) ([]billing.Offer, billing.Available) {
 	return o, av
 }
 
+func (b *Bot) offersNew(ctx context.Context) ([]billing.Offer, billing.Available) {
+	if sp, ok := b.d.Backend.Shop().(ScopedOffersProvider); ok {
+		o, av, err := sp.OffersFor(ctx, "new", 0)
+		if err != nil {
+			b.d.Log.Warn("telegram: new offers", "err", err)
+			return nil, av
+		}
+		return o, av
+	}
+	return b.offers(ctx)
+}
+
+func (b *Bot) offersRenew(ctx context.Context, userID int64) ([]billing.Offer, billing.Available) {
+	if sp, ok := b.d.Backend.Shop().(ScopedOffersProvider); ok {
+		o, av, err := sp.OffersFor(ctx, "renew", userID)
+		if err != nil {
+			b.d.Log.Warn("telegram: renew offers", "user", userID, "err", err)
+			return nil, av
+		}
+		return o, av
+	}
+	return b.offers(ctx)
+}
+
 // canBuyNew: people without a subscription may buy one here.
 func (b *Bot) canBuyNew(ctx context.Context) bool {
 	if !b.d.Backend.Shop().Config(ctx).AllowNew {
 		return false
 	}
-	o, _ := b.offers(ctx)
+	o, _ := b.offersNew(ctx)
 	return len(o) > 0
 }
 
@@ -219,7 +243,7 @@ func (b *Bot) shopTariffWithOffers(ctx context.Context, lang string, w *words, a
 			ref += "." + strconv.FormatInt(t.Days, 10)
 		}
 		text := name + html.EscapeString(billing.Describe(o.Tariff, t.Days, lang)) + noteOf(o.Tariff.Description) + "\n\n" + html.EscapeString(w.payHow)
-		rows := w.payButtons(pay+":"+ref+":", t.Stars, t.Rub, av, b.addonName(ctx))
+		rows := w.payButtons(pay+":"+ref+":", t.Stars, t.Rub, av.Restrict(t.Methods), b.addonName(ctx))
 		if tt, ok := b.tariffText(ctx, lang, w, o, &t, w.payHow); ok { // plus: the admin's template
 			text = tt
 		}
@@ -297,6 +321,8 @@ func (w *words) payError(err error) string {
 		return w.balanceLow
 	case errors.Is(err, billing.ErrBalanceOff):
 		return w.balanceOff
+	case errors.Is(err, billing.ErrPriceChanged):
+		return w.priceChanged
 	}
 	return w.payUnavailable
 }
@@ -442,7 +468,7 @@ func (b *Bot) trialPay(ctx context.Context, lang string, w *words, chat int64) (
 		return html.EscapeString(why), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{home}}
 	}
 	text := "<b>" + html.EscapeString(w.trialTitle) + "</b>\n" + html.EscapeString(billing.Describe(o.Tariff, o.Tariff.DurationDays, lang)) + "\n\n" + html.EscapeString(w.payHow)
-	rows := w.payButtons("tp:", o.Stars, o.Rub, av, b.addonName(ctx))
+	rows := w.payButtons("tp:", o.Stars, o.Rub, av.Restrict(o.Methods), b.addonName(ctx))
 	return text, &tgate.Keyboard{InlineKeyboard: append(rows, home)}
 }
 

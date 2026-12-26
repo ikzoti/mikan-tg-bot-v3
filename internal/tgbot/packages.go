@@ -83,7 +83,7 @@ func (b *Bot) trafficPackage(ctx context.Context, lang string, w *words, userID,
 			continue
 		}
 		text := "<b>" + html.EscapeString(o.Package.Name) + "</b>\n" + html.EscapeString(describePackageOffer(o, lang)) + "\n\n" + html.EscapeString(w.payHow)
-		return text, &tgate.Keyboard{InlineKeyboard: append(w.payButtons("xp:"+strconv.FormatInt(id, 10)+":", o.Stars, o.Rub, av, b.addonName(ctx)), back)}
+		return text, &tgate.Keyboard{InlineKeyboard: append(w.payButtons("xp:"+strconv.FormatInt(id, 10)+":", o.Stars, o.Rub, av.Restrict(o.Methods), b.addonName(ctx)), back)}
 	}
 	return html.EscapeString(w.packageGone), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{back}}
 }

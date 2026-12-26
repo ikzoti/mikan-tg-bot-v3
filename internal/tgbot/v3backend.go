@@ -1215,6 +1215,12 @@ func (b *V3Backend) loadTariffs(ctx context.Context) map[int64]db.Tariff {
 		PriceStars    *int64 `json:"price_stars"`
 		PriceRub      *int64 `json:"price_rub"`
 		OnSale        any    `json:"on_sale"`
+		ExtraDevices  *struct {
+			PriceStars *int64 `json:"price_stars"`
+			PriceRub   *int64 `json:"price_rub"`
+			Max        int64  `json:"max"`
+			ByDays     *bool  `json:"by_days"`
+		} `json:"extra_devices"`
 	}
 	var list []rawTariff
 	if json.Unmarshal(raw, &list) != nil {
@@ -1230,19 +1236,21 @@ func (b *V3Backend) loadTariffs(ctx context.Context) map[int64]db.Tariff {
 	}
 	m := make(map[int64]db.Tariff, len(list))
 	for _, rt := range list {
+		byDays := rt.ExtraDevices != nil && rt.ExtraDevices.ByDays != nil && *rt.ExtraDevices.ByDays
 		t := db.Tariff{
-			ID:            rt.ID,
-			Name:          rt.Name,
-			Description:   rt.Description,
-			DurationDays:  rt.DurationDays,
-			TrafficLimit:  nullInt64(rt.TrafficLimit),
-			DeviceLimit:   nullInt64(rt.DeviceLimit),
-			SpeedLimit:    nullInt64(rt.SpeedLimit),
-			BillingDay:    nullInt64(rt.BillingDay),
-			ResetStrategy: rt.ResetStrategy,
-			DeviceMode:    rt.DeviceMode,
-			PriceStars:    nullInt64(rt.PriceStars),
-			PriceRub:      nullInt64(rt.PriceRub),
+			ID:                rt.ID,
+			Name:              rt.Name,
+			Description:       rt.Description,
+			DurationDays:      rt.DurationDays,
+			TrafficLimit:      nullInt64(rt.TrafficLimit),
+			DeviceLimit:       nullInt64(rt.DeviceLimit),
+			SpeedLimit:        nullInt64(rt.SpeedLimit),
+			BillingDay:        nullInt64(rt.BillingDay),
+			ResetStrategy:     rt.ResetStrategy,
+			DeviceMode:        rt.DeviceMode,
+			PriceStars:        nullInt64(rt.PriceStars),
+			PriceRub:          nullInt64(rt.PriceRub),
+			DevicePriceByDays: byDays,
 		}
 		if boolVal(rt.OnSale) {
 			t.OnSale = 1
@@ -1502,7 +1510,7 @@ func (it v3OfferItem) termDays() int64 {
 	return it.Days
 }
 
-func (s *v3Shop) fetchOffers(ctx context.Context, tgID int64, kind string) ([]v3OfferItem, billing.Available, error) {
+func (s *v3Shop) fetchOffers(ctx context.Context, tgID int64, kind string, userID int64) ([]v3OfferItem, billing.Available, error) {
 	b := (*V3Backend)(s)
 	if tgID <= 0 {
 		tgID = TgIDFromContext(ctx)
@@ -1513,8 +1521,15 @@ func (s *v3Shop) fetchOffers(ctx context.Context, tgID int64, kind string) ([]v3
 		return nil, av, ErrNotTalking
 	}
 	path := "/api/v1/accounts/" + url.PathEscape(acc) + "/offers"
+	q := url.Values{}
 	if kind != "" {
-		path += "?kind=" + url.QueryEscape(kind)
+		q.Set("kind", kind)
+	}
+	if userID > 0 {
+		q.Set("user", strconv.FormatInt(userID, 10))
+	}
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
 	}
 	var res struct {
 		Items []v3OfferItem `json:"items"`
@@ -1622,9 +1637,33 @@ func offerPrices(it v3OfferItem) (stars, rub int64) {
 	return stars, rub
 }
 
+func offerMethods(it v3OfferItem) []string {
+	var out []string
+	for _, p := range it.Prices {
+		m := strings.TrimSpace(p.Method)
+		if m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	for _, m := range it.Methods {
+		m = strings.TrimSpace(m)
+		if m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (s *v3Shop) Offers(ctx context.Context) ([]billing.Offer, billing.Available, error) {
+	return s.OffersFor(ctx, "", 0)
+}
+
+func (s *v3Shop) OffersFor(ctx context.Context, kind string, userID int64) ([]billing.Offer, billing.Available, error) {
 	b := (*V3Backend)(s)
-	items, av, err := s.fetchOffers(ctx, TgIDFromContext(ctx), "")
+	items, av, err := s.fetchOffers(ctx, TgIDFromContext(ctx), kind, userID)
 	if err != nil {
 		return nil, av, err
 	}
@@ -1632,8 +1671,17 @@ func (s *v3Shop) Offers(ctx context.Context) ([]billing.Offer, billing.Available
 	byTariff := map[int64]*billing.Offer{}
 	var order []int64
 	for _, it := range items {
-		if it.Kind != "" && it.Kind != "new" && it.Kind != "renew" {
+		if kind != "" {
+			if it.Kind != "" && it.Kind != kind {
+				continue
+			}
+		} else if it.Kind != "" && it.Kind != "new" && it.Kind != "renew" {
 			continue
+		}
+		if userID > 0 {
+			if uid := it.userID(); uid != 0 && uid != userID {
+				continue
+			}
 		}
 		tid := it.tariffID()
 		if tid == 0 {
@@ -1654,16 +1702,24 @@ func (s *v3Shop) Offers(ctx context.Context) ([]billing.Offer, billing.Available
 			days = t.DurationDays
 		}
 		stars, rub := offerPrices(it)
-		kind := it.Kind
-		if kind == "" {
-			kind = "new"
+		methods := offerMethods(it)
+		itemKind := it.Kind
+		if itemKind == "" {
+			if kind != "" {
+				itemKind = kind
+			} else {
+				itemKind = "new"
+			}
 		}
-		b.rememberOffer(fmt.Sprintf("tariff:%s:%d:%d", kind, tid, days), it.ID, kind)
-		b.rememberOffer(fmt.Sprintf("tariff:%s:%d", kind, tid), it.ID, kind)
-		b.rememberOffer(fmt.Sprintf("tariff:%d:%d", tid, days), it.ID, kind)
-		b.rememberOffer(fmt.Sprintf("tariff:%d", tid), it.ID, kind)
-
 		off, exists := byTariff[tid]
+		isFirst := !exists || (it.FirstTerm != nil && *it.FirstTerm)
+		b.rememberOffer(fmt.Sprintf("tariff:%s:%d:%d", itemKind, tid, days), it.ID, itemKind)
+		b.rememberOffer(fmt.Sprintf("tariff:%d:%d", tid, days), it.ID, itemKind)
+		if isFirst {
+			b.rememberOffer(fmt.Sprintf("tariff:%s:%d", itemKind, tid), it.ID, itemKind)
+			b.rememberOffer(fmt.Sprintf("tariff:%d", tid), it.ID, itemKind)
+		}
+
 		if !exists {
 			off = &billing.Offer{Tariff: t, First: days, Stars: stars, Rub: rub}
 			byTariff[tid] = off
@@ -1675,18 +1731,23 @@ func (s *v3Shop) Offers(ctx context.Context) ([]billing.Offer, billing.Available
 		merged := false
 		for i := range off.Terms {
 			if off.Terms[i].Days == days {
-				if stars > 0 {
+				// Preserve the first matching price (e.g. avoid later "new" items clobbering
+				// earlier "renew" prices when unscoped Offers() is called).
+				if off.Terms[i].Stars == 0 && stars > 0 {
 					off.Terms[i].Stars = stars
 				}
-				if rub > 0 {
+				if off.Terms[i].Rub == 0 && rub > 0 {
 					off.Terms[i].Rub = rub
+				}
+				if len(off.Terms[i].Methods) == 0 && len(methods) > 0 {
+					off.Terms[i].Methods = methods
 				}
 				merged = true
 				break
 			}
 		}
 		if !merged {
-			off.Terms = append(off.Terms, billing.OfferTerm{Days: days, Stars: stars, Rub: rub})
+			off.Terms = append(off.Terms, billing.OfferTerm{Days: days, Stars: stars, Rub: rub, Methods: methods})
 		}
 		if off.Stars == 0 && stars > 0 {
 			off.Stars = stars
@@ -1708,7 +1769,7 @@ func (s *v3Shop) PackageOffers(ctx context.Context, userID int64) ([]billing.Pac
 	if tgID == 0 {
 		tgID, _, _, _ = b.interactionForUser(userID)
 	}
-	items, av, err := s.fetchOffers(ctx, tgID, "package")
+	items, av, err := s.fetchOffers(ctx, tgID, "package", userID)
 	if err != nil {
 		return nil, av, err
 	}
@@ -1739,6 +1800,7 @@ func (s *v3Shop) PackageOffers(ctx context.Context, userID int64) ([]billing.Pac
 			Summary: it.Summary,
 			Stars:   stars,
 			Rub:     rub,
+			Methods: offerMethods(it),
 		})
 	}
 	return out, av, nil
@@ -1750,7 +1812,7 @@ func (s *v3Shop) DeviceOfferFor(ctx context.Context, userID int64) (billing.Devi
 	if tgID == 0 {
 		tgID, _, _, _ = b.interactionForUser(userID)
 	}
-	items, av, err := s.fetchOffers(ctx, tgID, "device")
+	items, av, err := s.fetchOffers(ctx, tgID, "device", userID)
 	if err != nil {
 		return billing.DeviceOffer{}, av, false, err
 	}
@@ -1774,13 +1836,14 @@ func (s *v3Shop) DeviceOfferFor(ctx context.Context, userID int64) (billing.Devi
 			exp = sql.NullInt64{Int64: ts, Valid: true}
 		}
 		return billing.DeviceOffer{
-			Limit:  limit,
-			Extra:  extra,
-			Max:    maxDev,
-			Stars:  stars,
-			Rub:    rub,
-			Keep:   keep,
-			Expiry: exp,
+			Limit:   limit,
+			Extra:   extra,
+			Max:     maxDev,
+			Stars:   stars,
+			Rub:     rub,
+			Keep:    keep,
+			Expiry:  exp,
+			Methods: offerMethods(it),
 		}, av, true, nil
 	}
 	return billing.DeviceOffer{}, av, false, nil
@@ -1796,7 +1859,7 @@ func (s *v3Shop) TrialTariff(ctx context.Context) (db.Tariff, bool) {
 }
 
 func (s *v3Shop) TrialOpen(ctx context.Context, tgID int64) bool {
-	items, _, err := s.fetchOffers(ctx, tgID, "trial")
+	items, _, err := s.fetchOffers(ctx, tgID, "trial", 0)
 	if err != nil || len(items) == 0 {
 		return false
 	}
@@ -1805,13 +1868,13 @@ func (s *v3Shop) TrialOpen(ctx context.Context, tgID int64) bool {
 }
 
 func (s *v3Shop) TrialAllowed(ctx context.Context, tgID int64) bool {
-	items, _, err := s.fetchOffers(ctx, tgID, "trial")
+	items, _, err := s.fetchOffers(ctx, tgID, "trial", 0)
 	return err == nil && len(items) > 0
 }
 
 func (s *v3Shop) TrialOffer(ctx context.Context, tgID int64) (billing.TrialOffer, billing.Available, bool) {
 	b := (*V3Backend)(s)
-	items, av, err := s.fetchOffers(ctx, tgID, "trial")
+	items, av, err := s.fetchOffers(ctx, tgID, "trial", 0)
 	if err != nil || len(items) == 0 {
 		return billing.TrialOffer{}, av, false
 	}
@@ -1825,7 +1888,7 @@ func (s *v3Shop) TrialOffer(ctx context.Context, tgID int64) (billing.TrialOffer
 	if t.ID == 0 {
 		t = db.Tariff{ID: it.tariffID(), Name: it.Title, DurationDays: it.termDays()}
 	}
-	return billing.TrialOffer{Tariff: t, Stars: stars, Rub: rub}, av, true
+	return billing.TrialOffer{Tariff: t, Stars: stars, Rub: rub, Methods: offerMethods(it)}, av, true
 }
 
 func (s *v3Shop) Trial(ctx context.Context, tgID int64) (db.User, error) {
@@ -1855,7 +1918,7 @@ func (s *v3Shop) Trial(ctx context.Context, tgID int64) (db.User, error) {
 }
 
 func (s *v3Shop) FreeOffer(ctx context.Context, tgID int64) (billing.FreeOffer, bool) {
-	items, _, err := s.fetchOffers(ctx, tgID, "free")
+	items, _, err := s.fetchOffers(ctx, tgID, "free", 0)
 	if err != nil || len(items) == 0 {
 		return billing.FreeOffer{}, false
 	}
@@ -1982,7 +2045,7 @@ func (s *v3Shop) Invoice(ctx context.Context, req billing.InvoiceRequest) (db.Pa
 	}
 	ref, ok := s.lookupTariffOffer(b, kind, req.TariffID, req.TermDays)
 	if !ok {
-		_, _, _ = s.Offers(WithTgID(ctx, req.TgID))
+		_, _, _ = s.OffersFor(WithTgID(ctx, req.TgID), kind, req.UserID)
 		ref, ok = s.lookupTariffOffer(b, kind, req.TariffID, req.TermDays)
 	}
 	body := map[string]any{"kind": kind}
@@ -2184,8 +2247,11 @@ func mapBillingErr(err error) error {
 		return nil
 	}
 	switch {
-	case v3.IsCode(err, "not_for_sale"), v3.IsCode(err, "new_off"):
+	case v3.IsCode(err, "not_for_sale"), v3.IsCode(err, "new_off"),
+		v3.IsCode(err, "devices_max"), v3.IsCode(err, "devices_unlimited"):
 		return billing.ErrNotForSale
+	case v3.IsCode(err, "renewal_devices_added"), v3.IsCode(err, "device_term_extended"), v3.IsCode(err, "price_changed"):
+		return billing.ErrPriceChanged
 	case v3.IsCode(err, "balance_low"):
 		return billing.ErrBalanceLow
 	case v3.IsCode(err, "balance_off"):

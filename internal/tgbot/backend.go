@@ -123,6 +123,14 @@ type Shop interface {
 	FreePlan(ctx context.Context, tgID int64) (db.User, error)
 }
 
+// ScopedOffersProvider is optionally implemented by Shop (V3Backend) to fetch
+// tariff offers scoped by kind ("new" or "renew") and subscription ID so
+// per-subscription renewal prices (e.g. kept extra devices priced by days) are
+// never overwritten by new-subscription offers or another subscription's offers.
+type ScopedOffersProvider interface {
+	OffersFor(ctx context.Context, kind string, userID int64) ([]billing.Offer, billing.Available, error)
+}
+
 // Account is a Telegram account as the bot sees it.
 type Account struct {
 	Chat    db.TgChat // its chat; HasChat false before it wrote to the bot
