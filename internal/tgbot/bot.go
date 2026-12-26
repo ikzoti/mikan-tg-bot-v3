@@ -42,6 +42,7 @@ type Bot struct {
 	lastRefusedGC time.Time
 	gcLast        map[int64]time.Time // per-user cooldown on uncached getChatMember ("gc") checks
 	toldNotices   []int64             // deduplicates redelivered v3 bot.notice items
+	downNodes     map[string]time.Time
 	answerSem     chan struct{}       // bounds concurrent answerCallbackQuery goroutines
 
 	x *ext
@@ -157,6 +158,18 @@ func linkThrottleNotice(lang string) string {
 	return "Слишком много попыток подключения подряд. Попробуйте позже."
 }
 
+func startPayload(text string) (string, bool) {
+	fields := strings.Fields(text)
+	if len(fields) < 2 {
+		return "", false
+	}
+	cmd := strings.ToLower(fields[0])
+	if cmd != "/start" && !strings.HasPrefix(cmd, "/start@") {
+		return "", false
+	}
+	return fields[1], true
+}
+
 func (b *Bot) onMessage(ctx context.Context, m *tgate.Message, mikan *tgate.MikanMeta) {
 	chat := m.Chat.ID
 	cfg := b.config(ctx)
@@ -170,32 +183,40 @@ func (b *Bot) onMessage(ctx context.Context, m *tgate.Message, mikan *tgate.Mika
 	}
 	var notice string
 	text := strings.TrimSpace(m.Text)
+	payload, hasStartPayload := startPayload(text)
+	payloadLower := strings.ToLower(payload)
 	switch {
-	case mikan != nil && mikan.Link != nil:
+	case mikan != nil && mikan.Link != nil && mikan.Link.Result != "invalid":
 		notice = b.v3LinkNotice(ctx, w, mikan.Link)
-	case strings.HasPrefix(text, "/start ref_"):
-		refCode := strings.TrimSpace(strings.TrimPrefix(text, "/start ref_"))
+	case hasStartPayload && strings.HasPrefix(payloadLower, "ref_"):
+		refCode := strings.TrimSpace(payload[len("ref_"):])
 		if refCode != "" {
 			notice = b.handleReferralStart(ctx, w, chat, refCode)
 		}
-	case strings.HasPrefix(text, "/start c_"):
-		campaign := strings.TrimSpace(strings.TrimPrefix(text, "/start "))
-		if tagger, ok := b.d.Backend.(CampaignTagger); ok && campaign != "" {
-			if err := tagger.TagCampaign(ctx, chat, campaign); err != nil {
-				b.d.Log.Warn("telegram: campaign tag failed", "campaign", campaign, "err", err)
+	case hasStartPayload && strings.HasPrefix(payloadLower, "ad_"):
+		adCode := strings.TrimSpace(payload[len("ad_"):])
+		if adCode != "" {
+			b.handleUTMStart(ctx, chat, adCode)
+		}
+	case mikan != nil && mikan.Link != nil:
+		notice = b.v3LinkNotice(ctx, w, mikan.Link)
+	case hasStartPayload && strings.HasPrefix(payloadLower, "c_"):
+		if tagger, ok := b.d.Backend.(CampaignTagger); ok && payload != "" {
+			if err := tagger.TagCampaign(ctx, chat, payload); err != nil {
+				b.d.Log.Warn("telegram: campaign tag failed", "campaign", payload, "err", err)
 			}
 		}
 	case mikan != nil:
 		// Mikan v3 intercepts /start <code> and subscription URL messages on the panel side.
 		// If /start carries an unrecognized non-campaign payload without mikan.link, report invalid code.
-		if strings.HasPrefix(text, "/start ") && strings.TrimSpace(strings.TrimPrefix(text, "/start ")) != "" {
+		if hasStartPayload && payload != "" {
 			notice = w.linkInvalid
 		}
-	case strings.HasPrefix(text, "/start "):
+	case hasStartPayload:
 		if !b.d.Guard.AllowLinkAttempt(chat) {
 			notice = linkThrottleNotice(cfg.Lang)
 		} else {
-			notice = b.linkByCode(ctx, w, chat, who(m.From), strings.TrimSpace(strings.TrimPrefix(text, "/start ")))
+			notice = b.linkByCode(ctx, w, chat, who(m.From), payload)
 		}
 	default:
 		if linkInText.MatchString(text) {

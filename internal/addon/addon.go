@@ -66,6 +66,8 @@ type Deps struct {
 	Vars            any
 	Stats           *plus.Stats
 	Referrals       *plus.Referrals
+	UTM             *plus.UTM
+	BotUsername     func(ctx context.Context) string
 	BuiltinDefaults func(ctx context.Context) map[string]string
 	PanelNotify     func(ctx context.Context) map[string]bool
 	Brand           func(ctx context.Context) string
@@ -276,6 +278,7 @@ type statusView struct {
 	HookTypes        []string              `json:"hook_types"`
 	Version          string                `json:"version"`
 	Brand            string                `json:"brand,omitempty"`
+	BotUsername      string                `json:"bot_username,omitempty"`
 	Loaded           bool                  `json:"loaded"`
 	Settings         *plus.Settings        `json:"settings"`
 	Defaults         plus.Settings         `json:"defaults"`
@@ -298,6 +301,8 @@ type statusView struct {
 	PanelNotify      map[string]bool       `json:"panel_notify"`
 	Stats            map[string]plus.Count `json:"stats"`
 	ReferralSummary  plus.RefSummary       `json:"referral_summary"`
+	UTMCampaigns     []plus.UTMCampaign    `json:"utm_campaigns"`
+	UTMSummary       plus.UTMSummary       `json:"utm_summary"`
 	Tariffs          []string              `json:"tariffs"`
 	GuardMetrics     guard.Metrics         `json:"guard_metrics"`
 }
@@ -316,6 +321,7 @@ type statusCache struct {
 	mu              sync.Mutex
 	at              time.Time
 	brand           string
+	botUsername     string
 	builtinDefaults map[string]string
 	panelNotify     map[string]bool
 	tariffs         []string
@@ -339,7 +345,7 @@ func v3RuntimeInfo(c *v3.Client) v3RuntimeView {
 		Scopes:              []string{},
 		DeniedOptional:      []string{},
 		GrantedChats:        []v3.GrantedChat{},
-		ButtonLookSupported: false,
+		ButtonLookSupported: true,
 	}
 	if c == nil {
 		return v
@@ -393,10 +399,11 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 		Triggers:    plus.Triggers,
 		Audiences:   plus.Audiences,
 		Vars:        d.Vars,
-		Builtins:    plus.Builtins,
-		Stats:       d.Stats.All(),
-		Tariffs:     []string{},
-		Holder:      true,
+		Builtins:     plus.Builtins,
+		Stats:        d.Stats.All(),
+		UTMCampaigns: []plus.UTMCampaign{},
+		Tariffs:      []string{},
+		Holder:       true,
 	}
 	if d.Texts != nil {
 		v.Texts = d.Texts()
@@ -419,12 +426,18 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 	if d.Referrals != nil {
 		v.ReferralSummary = d.Referrals.Summary()
 	}
-
+	if d.UTM != nil {
+		if list := d.UTM.List(); list != nil {
+			v.UTMCampaigns = list
+		}
+		v.UTMSummary = d.UTM.Summary()
+	}
 	cacheHit := false
 	if sc != nil {
 		sc.mu.Lock()
 		if !sc.at.IsZero() && time.Since(sc.at) < statusCacheTTL {
 			v.Brand = sc.brand
+			v.BotUsername = sc.botUsername
 			v.BuiltinDefaults = sc.builtinDefaults
 			v.PanelNotify = sc.panelNotify
 			if len(sc.tariffs) > 0 {
@@ -443,6 +456,17 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 				allOK = false
 			}
 			cancel()
+		}
+		if d.BotUsername != nil {
+			uctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			v.BotUsername = strings.TrimPrefix(strings.TrimSpace(d.BotUsername(uctx)), "@")
+			if uctx.Err() != nil {
+				allOK = false
+			}
+			cancel()
+		}
+		if v.BotUsername == "" && d.Set != nil {
+			v.BotUsername = strings.TrimPrefix(strings.TrimSpace(d.Set.Get().Referral.BotUsername), "@")
 		}
 		if d.BuiltinDefaults != nil {
 			bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -498,11 +522,15 @@ func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 			sc.mu.Lock()
 			sc.at = time.Now()
 			sc.brand = v.Brand
+			sc.botUsername = v.BotUsername
 			sc.builtinDefaults = v.BuiltinDefaults
 			sc.panelNotify = v.PanelNotify
 			sc.tariffs = tariffs
 			sc.mu.Unlock()
 		}
+	}
+	if v.BotUsername == "" && d.Set != nil {
+		v.BotUsername = strings.TrimPrefix(strings.TrimSpace(d.Set.Get().Referral.BotUsername), "@")
 	}
 	if d.Bot != nil {
 		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -804,6 +832,50 @@ func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body
 		}
 		return http.StatusOK, map[string]bool{"ok": true}
 
+	case "POST /utm":
+		if d.UTM == nil {
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рекламные метки недоступны"}
+		}
+		var in struct {
+			Code      string `json:"code"`
+			Name      string `json:"name"`
+			Note      string `json:"note"`
+			BudgetRub int64  `json:"budget_rub"`
+		}
+		if err := unmarshalBody(body, &in); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
+		}
+		if _, err := d.UTM.Upsert(ctx, plus.UTMCampaign{
+			Code:      plus.NormalizeUTMCode(in.Code),
+			Name:      in.Name,
+			Note:      in.Note,
+			BudgetRub: in.BudgetRub,
+		}); err != nil {
+			return utmError(d, "upsert", err)
+		}
+		return http.StatusOK, map[string]any{
+			"utm_campaigns": d.UTM.List(),
+			"utm_summary":   d.UTM.Summary(),
+		}
+
+	case "DELETE /utm":
+		if d.UTM == nil {
+			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "рекламные метки недоступны"}
+		}
+		var in struct {
+			Code string `json:"code"`
+		}
+		if err := unmarshalBody(body, &in); err != nil {
+			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
+		}
+		if err := d.UTM.Delete(ctx, plus.NormalizeUTMCode(in.Code)); err != nil {
+			return utmError(d, "delete", err)
+		}
+		return http.StatusOK, map[string]any{
+			"utm_campaigns": d.UTM.List(),
+			"utm_summary":   d.UTM.Summary(),
+		}
+
 	default:
 		return http.StatusNotFound, apiError{Code: "not_found", Message: method + " " + rpcPath}
 	}
@@ -885,6 +957,15 @@ func saveError(d Deps, what string, err error) (int, apiError) {
 		return http.StatusUnprocessableEntity, apiError{Code: "invalid", Message: fe.Message, Field: fe.Field}
 	}
 	d.Log.Warn("save failed", "what", what, "err", err)
+	return http.StatusInternalServerError, apiError{Code: "save_failed", Message: "не удалось сохранить данные в панель"}
+}
+
+func utmError(d Deps, what string, err error) (int, apiError) {
+	var fe *plus.FieldError
+	if errors.As(err, &fe) {
+		return http.StatusBadRequest, apiError{Code: "invalid", Message: fe.Message, Field: fe.Field}
+	}
+	d.Log.Warn("utm failed", "what", what, "err", err)
 	return http.StatusInternalServerError, apiError{Code: "save_failed", Message: "не удалось сохранить данные в панель"}
 }
 

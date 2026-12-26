@@ -120,6 +120,9 @@
     if (name === "broadcast") {
       BroadcastTab.load();
       BroadcastTab.syncPreview();
+    } else if (name === "growth") {
+      if (draftSettings) GrowthTab.syncSettings(draftSettings);
+      GrowthTab.syncPreview();
     } else if (name === "settings") {
       loadDiagnostics();
       MenuTab.syncPreview();
@@ -201,8 +204,12 @@
       }
     }
 
-    const lookNote = $("v3-look-note");
-    if (lookNote) lookNote.hidden = !!v3Info.button_look_supported;
+    const botEl = $("sidebar-bot");
+    if (botEl) {
+      const uname = String((v.settings && v.settings.referral && v.settings.referral.bot_username) || v.bot_username || "").trim().replace(/^@+/, "");
+      botEl.textContent = uname ? "@" + uname : "";
+      botEl.hidden = !uname;
+    }
 
     $("version-info").textContent = "mikan-tg-bot " + (v.version || "3.0.0");
   }
@@ -291,6 +298,7 @@
       LookTab.updateView(v);
     }
     MenuTab.applyView(v, force);
+    GrowthTab.applyView(v, draftSettings);
     NotifyTab.applyView(v, force);
     BroadcastTab.applyView(v);
     if (!initialTabPicked) {
@@ -358,6 +366,7 @@
       if (latest) {
         view = latest;
         renderHeader(latest);
+        GrowthTab.applyView(latest, draftSettings);
       }
       updateSavebarNow();
       toast("Сохранено");
@@ -378,7 +387,10 @@
     onDirty: updateSavebar,
   });
 
-  MenuTab.init(updateSavebar, () => {
+  MenuTab.init(() => {
+    updateSavebar();
+    if (draftSettings) GrowthTab.syncSettings(draftSettings);
+  }, () => {
     showTab("look");
     const lookPanel = document.querySelector('[data-panel="look"]');
     const emojiBtn = lookPanel && lookPanel.querySelector('.subtab[data-subtab="emoji"]');
@@ -388,6 +400,10 @@
       det.open = true;
       det.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
+  });
+  GrowthTab.init(() => {
+    showTab("menu");
+    MenuTab.openSystemScreen("referral");
   });
   NotifyTab.init(updateSavebar);
   BroadcastTab.init();
@@ -415,6 +431,7 @@
       bindSettingsInputs(draftSettings);
       LookTab.bindDraft(view, draftSettings);
       MenuTab.bindSettings(draftSettings);
+      GrowthTab.syncSettings(draftSettings);
     }
     MenuTab.revert();
     NotifyTab.revert();

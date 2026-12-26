@@ -62,6 +62,24 @@ window.MenuTab = (() => {
       ],
     },
     {
+      key: "diagnose",
+      name: "Диагностика",
+      short: "Автопроверка «Не работает VPN?»",
+      tpl: "diagnose.screen",
+      buttonsNote: "Настройте иконки и цвета кнопок диагностики, быстрого ремонта и перехода в поддержку.",
+      buttons: [
+        { iconKey: "diagnose", name: "Кнопка «Не работает VPN?» (в меню)" },
+        { iconKey: "buy", textKey: "buy", name: "Купить подписку" },
+        { iconKey: "renew", name: "Продлить подписку" },
+        { iconKey: "traffic", textKey: "buyTraffic", name: "Докупить трафик" },
+        { iconKey: "devices", name: "Устройства" },
+        { iconKey: "buy_device", textKey: "buyDevice", name: "Докупить устройство" },
+        { iconKey: "connect", name: "Подключить устройство" },
+        { iconKey: "support", textKey: "support", name: "Поддержка" },
+        { iconKey: "back", textKey: "back", name: "Назад" },
+      ],
+    },
+    {
       key: "shop",
       name: "Покупка и продление",
       short: "Список тарифов для покупки и продления",
@@ -139,17 +157,99 @@ window.MenuTab = (() => {
     },
   ];
 
+  const SYS_GROUPS = [
+    { title: "Подписка и помощь", keys: ["sub", "subs", "connect", "devices", "diagnose"] },
+    { title: "Магазин и оплата", keys: ["shop", "tariff", "traffic", "device"] },
+    { title: "Рост", keys: ["referral"] },
+  ];
+
   const ACTION_TO_SYS = {
     sub: "sub",
     subs: "subs",
     connect: "connect",
     devices: "devices",
+    diagnose: "diagnose",
     buy: "shop",
     renew: "shop",
     traffic: "traffic",
     buy_device: "device",
     referral: "referral",
   };
+
+  const DIAG_DEFAULT_TPL = "**{status_icon} Диагностика · {brand}**\n\n**{verdict}**\n{details}\n{down_nodes}\n\n{checklist}";
+  const DIAG_DEFAULT_VARS = "{brand} {first_name} {name} {status_icon} {verdict} {details} {checklist} {down_nodes}";
+  const DIAG_SCENARIOS = [
+    {
+      key: "ok",
+      label: "Всё ок",
+      status_icon: "✅",
+      verdict: "Подписка активна, серверы работают штатно — со стороны сервиса проблем нет.",
+      details: "Подписка «Основная» · до 12 янв 2027 (осталось 30 дней)\nТрафик: 12,4 ГБ (безлимит) · БС: 1,2 ГБ из 5 ГБ\nУстройства: 2 из 5",
+      down_nodes: "",
+      checklist: "Что проверить на устройстве:\n├ Обновите подписку в приложении (↻)\n├ Переключитесь на другой сервер или каскад\n└ При мобильных глушилках выберите раздел CDN",
+      actions: ["connect", "support"],
+    },
+    {
+      key: "expired",
+      label: "Истекла",
+      status_icon: "⛔️",
+      verdict: "Подписка закончилась — доступ к VPN приостановлен.",
+      details: "Подписка «Основная» истекла 2 дня назад.\nПосле продления доступ восстановится автоматически за 10–20 секунд.",
+      down_nodes: "",
+      checklist: "",
+      actions: ["renew", "support"],
+    },
+    {
+      key: "bs_empty",
+      label: "Кончился БС",
+      status_icon: "⚠️",
+      verdict: "Закончился лимит трафика «Белые списки 🚀».",
+      details: "Израсходовано 5,0 ГБ из 5,0 ГБ (сброс 1 фев).\nОбычные серверы продолжают работать, но обход глушилок ограничен.",
+      down_nodes: "",
+      checklist: "",
+      actions: ["traffic", "connect"],
+    },
+    {
+      key: "devices_limit",
+      label: "Лимит устр.",
+      status_icon: "📱",
+      verdict: "Достигнут лимит привязанных устройств (5 из 5).",
+      details: "Новое устройство не может подключиться, пока заняты все слоты подписки «Основная».",
+      down_nodes: "",
+      checklist: "",
+      actions: ["devices", "buy_device"],
+    },
+    {
+      key: "zero_bytes",
+      label: "0 байт",
+      status_icon: "🔌",
+      verdict: "По подписке ещё не было трафика (0 Б) — похоже, профиль не добавлен в приложение.",
+      details: "Подписка «Основная» активна до 12 янв 2027, но подключений ещё не было.",
+      down_nodes: "",
+      checklist: "├ Откройте «Подключить устройство» и добавьте ссылку в приложение\n├ Разрешите создание VPN-профиля в настройках телефона\n└ Если не получается — напишите в поддержку",
+      actions: ["connect", "support"],
+    },
+    {
+      key: "node_down",
+      label: "Сбой ноды",
+      status_icon: "🔧",
+      verdict: "С подпиской всё в порядке, но на сервере сбой",
+      details: "Подписка «Основная» активна · до 12 янв 2027 (осталось 30 дней)",
+      down_nodes: "⚠️ Сейчас недоступны серверы: 🇩🇪 Германия. Переключитесь в приложении на другую локацию.",
+      checklist: "Обновите подписку в приложении и выберите другую страну. Если не помогло — напишите в поддержку.",
+      actions: ["connect", "support"],
+    },
+    {
+      key: "no_sub",
+      label: "Нет подписки",
+      status_icon: "ℹ️",
+      verdict: "К вашему Telegram-аккаунту пока не привязана подписка.",
+      details: "Оформите подписку или привяжите уже существующую, чтобы начать пользоваться VPN.",
+      down_nodes: "",
+      checklist: "",
+      actions: ["buy", "support"],
+    },
+  ];
 
   let view = null;
   let saved = null;
@@ -159,6 +259,7 @@ window.MenuTab = (() => {
   let selectedKind = "custom"; // "custom" | "system"
   let selectedId = "";
   let editVariant = "one"; // "one" | "many" (active sub-count tab in editor)
+  let diagScenario = "ok";
   let previewHistory = []; // [{ kind, id }]
   let sim = { status: "", subs: "", tariff: "", sample: true };
   let onChange = () => {};
@@ -279,37 +380,54 @@ window.MenuTab = (() => {
       selectedId = "sub";
     }
 
-    for (const sys of SYS_SCREENS) {
-      if (sys.key === "subs" && mergedSubs) continue;
-      const hasMany = sys.key === "sub" && Boolean((texts["sub.screen_many"] || "").trim() || (mediaMap.sub_many && mediaMap.sub_many.kind && mediaMap.sub_many.source));
-      const hasText = Boolean((texts[sys.tpl] || "").trim() || (sys.itemTpl && (texts[sys.itemTpl] || "").trim()) || (sys.key === "sub" && (texts["sub.screen_many"] || "").trim()));
-      const med = mediaMap[sys.key];
-      const hasMedia = Boolean((med && med.kind && med.source) || (sys.key === "sub" && mediaMap.sub_many && mediaMap.sub_many.kind && mediaMap.sub_many.source));
-      const isActive = selectedKind === "system" && selectedId === sys.key;
+    const byKey = new Map(SYS_SCREENS.map((s) => [s.key, s]));
+    for (const grp of SYS_GROUPS) {
+      const grid = el("div", { class: "sys-group-grid" });
+      for (const key of grp.keys) {
+        const sys = byKey.get(key);
+        if (!sys) continue;
+        if (sys.key === "subs" && mergedSubs) continue;
+        const hasMany = sys.key === "sub" && Boolean((texts["sub.screen_many"] || "").trim() || (mediaMap.sub_many && mediaMap.sub_many.kind && mediaMap.sub_many.source));
+        const hasText = Boolean((texts[sys.tpl] || "").trim() || (sys.itemTpl && (texts[sys.itemTpl] || "").trim()) || (sys.key === "sub" && (texts["sub.screen_many"] || "").trim()));
+        const med = mediaMap[sys.key];
+        const hasMedia = Boolean((med && med.kind && med.source) || (sys.key === "sub" && mediaMap.sub_many && mediaMap.sub_many.kind && mediaMap.sub_many.source));
+        const isCustomized = hasText || hasMedia;
+        const isActive = selectedKind === "system" && selectedId === sys.key;
 
-      const badges = [];
-      if (hasText) badges.push(el("span", { class: "badge accent", text: "Свой текст" }));
-      if (hasMedia) badges.push(el("span", { class: "badge good", text: "Медиа" }));
-      if (sys.key === "sub" && mergedSubs) badges.push(el("span", { class: "badge good", text: "+ Подписки" }));
-      if (hasMany) badges.push(el("span", { class: "badge accent", text: "1 / 2+" }));
+        const badges = [];
+        if (hasText) badges.push(el("span", { class: "badge accent", text: "Свой текст" }));
+        if (hasMedia) badges.push(el("span", { class: "badge good", text: "Медиа" }));
+        if (sys.key === "sub" && mergedSubs) badges.push(el("span", { class: "badge good", text: "+ Подписки" }));
+        if (hasMany) badges.push(el("span", { class: "badge accent", text: "1 / 2+" }));
+        if (sys.key === "referral" && settingsDraft && settingsDraft.referral && settingsDraft.referral.enabled) {
+          badges.push(el("span", { class: "badge good", text: "Вкл" }));
+        }
 
-      box.append(el("button", {
-        type: "button",
-        class: "screen-item" + (isActive ? " active" : ""),
-        onclick: () => {
-          selectedKind = "system";
-          selectedId = sys.key;
-          editVariant = "one";
-          previewHistory = [];
-          renderSidebar();
-          renderEditor();
+        grid.append(el("button", {
+          type: "button",
+          class: "screen-item" + (isActive ? " active" : ""),
+          onclick: () => {
+            selectedKind = "system";
+            selectedId = sys.key;
+            editVariant = "one";
+            previewHistory = [];
+            renderSidebar();
+            renderEditor();
+          },
         },
-      },
-        el("div", { class: "screen-item-top" },
-          el("span", { text: sys.name }),
-          el("code", { text: sys.key })),
-        badges.length ? el("div", { class: "badges" }, badges) : null,
-        el("div", { class: "muted small", text: sys.short })));
+          el("div", { class: "screen-item-top" },
+            el("span", { class: "screen-item-name" },
+              isCustomized ? el("span", { class: "custom-dot", title: "Настроен свой текст или медиа" }) : null,
+              el("span", { text: sys.name })),
+            el("code", { text: sys.key })),
+          badges.length ? el("div", { class: "badges" }, badges) : null,
+          el("div", { class: "muted small", text: sys.short })));
+      }
+      if (grid.childElementCount) {
+        box.append(el("div", { class: "sys-group" },
+          el("div", { class: "sys-group-title", text: grp.title }),
+          grid));
+      }
     }
   }
 
@@ -416,7 +534,7 @@ window.MenuTab = (() => {
     const itemMeta = sys.itemTpl ? textMeta(sys.itemTpl) : null;
     const rawTpl = isSubMany
       ? ((texts["sub.screen_many"] || "").trim() || (texts["sub.screen"] || "").trim() || (baseSubMeta && baseSubMeta.base) || "")
-      : ((texts[sys.tpl] || "").trim() || (mainMeta && mainMeta.base) || "");
+      : ((texts[sys.tpl] || "").trim() || (mainMeta && mainMeta.base) || (sys.key === "diagnose" ? DIAG_DEFAULT_TPL : ""));
     const rawItem = itemMeta ? ((texts[sys.itemTpl] || "").trim() || itemMeta.base || "") : "";
     const brand = (view && view.brand) || "Мой VPN";
     const tariffs = (view && view.tariffs && view.tariffs.length) ? view.tariffs : ["Стандарт", "Про"];
@@ -503,6 +621,29 @@ window.MenuTab = (() => {
         ...(settingsDraft && settingsDraft.hide_buy_device_devs ? [] : [[sysButton("buy_device", texts.buyDevice || "📱 Докупить устройство", { do: "buy_device" })]]),
         backRow,
       ];
+    } else if (sys.key === "diagnose") {
+      const sc = DIAG_SCENARIOS.find((x) => x.key === diagScenario) || DIAG_SCENARIOS[0];
+      extraVars = {
+        ...extraVars,
+        first_name: "Анна",
+        name: sc.key === "no_sub" ? "" : "Основная",
+        status_icon: sc.status_icon,
+        verdict: sc.verdict,
+        details: sc.details,
+        checklist: sc.checklist,
+        down_nodes: sc.down_nodes,
+      };
+      const actionMap = {
+        renew: () => sysButton("renew", "💳 Продлить подписку", { do: "renew" }),
+        buy: () => sysButton("buy", texts.buy || "Купить подписку", { do: "buy" }),
+        traffic: () => sysButton("traffic", texts.buyTraffic || "📦 Докупить пакет трафика", { do: "traffic" }),
+        devices: () => sysButton("devices", "📱 Мои устройства", { do: "devices" }),
+        buy_device: () => sysButton("buy_device", texts.buyDevice || "➕ Докупить устройство", { do: "buy_device" }),
+        connect: () => sysButton("connect", "🔌 Подключить устройство", { do: "connect" }),
+        support: () => sysButton("support", texts.support || "💬 Поддержка", { do: "support" }),
+      };
+      rows = sc.actions.map((act) => [actionMap[act]()]);
+      rows.push(backRow);
     } else if (sys.key === "shop") {
       const sampleTariffs = [
         { tariff: tariffs[0] || "Стандарт", terms: "30 дн. – 365 дн.", limits: "безлимит · устройств: 3", traffic: "без лимита", devices: "3", speed: "", price: "от 199 ₽", description: "Быстрый доступ для телефона и ПК" },
@@ -580,7 +721,7 @@ window.MenuTab = (() => {
       ];
     } else if (sys.key === "referral") {
       const ref = (settingsDraft && settingsDraft.referral) || {};
-      const botUser = ref.bot_username || "yourvpn_bot";
+      const botUser = String(ref.bot_username || (view && view.bot_username) || "").trim().replace(/^@+/, "") || "yourvpn_bot";
       const isBal = ref.reward_mode === "balance";
       const rewardStr = isBal
         ? (ref.balance_kind === "percent" ? ((ref.balance_percent || 15) + "%") : ((ref.balance_rub || 50) + " ₽"))
@@ -642,6 +783,7 @@ window.MenuTab = (() => {
       const sys = SYS_SCREENS.find((x) => x.key === selectedId) || SYS_SCREENS[0];
       const pv = buildSystemPreview(sys);
       let sysSimControls = null;
+      let sysSubtitle = "Системный экран · " + sys.name;
       if (sys.key === "sub") {
         const subModeSel = el("select", { title: "Симулятор количества подписок" },
           el("option", { value: "one", text: "1 подписка" }),
@@ -649,10 +791,21 @@ window.MenuTab = (() => {
         subModeSel.value = editVariant;
         subModeSel.onchange = () => { editVariant = subModeSel.value; renderEditor(); };
         sysSimControls = [subModeSel];
+        sysSubtitle += editVariant === "many" ? " (2+ подписок)" : " (1 подписка)";
+      } else if (sys.key === "diagnose") {
+        const sc = DIAG_SCENARIOS.find((x) => x.key === diagScenario) || DIAG_SCENARIOS[0];
+        const diagSel = el("select", { title: "Сценарий диагностики" });
+        for (const item of DIAG_SCENARIOS) diagSel.append(el("option", { value: item.key, text: item.status_icon + " " + item.label }));
+        diagSel.value = sc.key;
+        diagSel.onchange = () => { diagScenario = diagSel.value; renderEditor(); };
+        sysSimControls = [diagSel];
+        sysSubtitle += " · " + sc.label;
       }
       setLivePreview({
-        subtitle: "Системный экран · " + sys.name + (sys.key === "sub" ? (editVariant === "many" ? " (2+ подписок)" : " (1 подписка)") : ""),
-        tip: "Кнопки на этом экране создаёт панель Mikan. Текст и медиа обновляются в реальном времени.",
+        subtitle: sysSubtitle,
+        tip: sys.key === "diagnose"
+          ? "Переключайте сценарии диагностики, чтобы проверить вердикт и кнопки ремонта."
+          : "Кнопки на этом экране создаёт панель Mikan. Текст и медиа обновляются в реальном времени.",
         text: pv.text,
         rows: pv.rows,
         media: pv.media,
@@ -1187,6 +1340,29 @@ window.MenuTab = (() => {
             el("div", { class: "field" }, el("label", { class: "small", text: "Уведомление другу ({reward} {days} {amount} {brand} {first_name})" }), frNotifyIn))));
     }
 
+    let diagnoseSimBlock = null;
+    if (sys.key === "diagnose") {
+      const chipsWrap = el("div", { class: "diag-sim-chips" });
+      const drawChips = () => {
+        chipsWrap.replaceChildren(...DIAG_SCENARIOS.map((sc) => el("button", {
+          type: "button",
+          class: "chip" + (diagScenario === sc.key ? " selected" : ""),
+          text: sc.status_icon + " " + sc.label,
+          onclick: () => {
+            diagScenario = sc.key;
+            drawChips();
+            syncPreview();
+          },
+        })));
+      };
+      drawChips();
+      diagnoseSimBlock = el("div", { class: "diag-sim-box" },
+        el("div", { class: "row between wrap" },
+          el("b", { class: "small", text: "Симулятор сценариев диагностики" }),
+          el("span", { class: "muted small", text: "Обновляет превью справа мгновенно" })),
+        chipsWrap);
+    }
+
     let deviceVisBlock = null;
     if (sys.key === "device") {
       const subCb = el("input", { type: "checkbox" });
@@ -1301,21 +1477,27 @@ window.MenuTab = (() => {
 
     drawMeta();
 
+    const diagBaseFallback = sys.key === "diagnose" ? DIAG_DEFAULT_TPL : "";
+    const resolvedVars = parseVarKeys(mainMeta.vars || (sys.key === "diagnose" ? DIAG_DEFAULT_VARS : ""));
+
     wrap.append(el("div", { class: "card" },
       el("div", { class: "row between wrap" },
         el("div", { class: "row wrap" },
           el("h3", { text: sys.name }),
           el("span", { class: "badge", text: "системный экран" })),
-        el("div", { class: "row wrap" }, baseBtn, resetBtn)),
+        el("div", { class: "row wrap" },
+          baseBtn || (diagBaseFallback ? el("button", { type: "button", class: "btn small", text: "Взять шаблон Mikan", onclick: () => setMainText(diagBaseFallback) }) : null),
+          resetBtn)),
       el("div", { class: "stack gap-top" },
         mergeBlock,
         shopSkipBlock,
         referralBlock,
+        diagnoseSimBlock,
         deviceVisBlock,
         variantBar,
         el("div", { class: "field" },
           el("div", { class: "row between" }, el("label", { text: isMany ? "Текст экрана для 2+ подписок (опционально)" : "Текст экрана (пусто — стандартный Mikan)" }), counter),
-          markdownToolbar(ta, parseVarKeys(mainMeta.vars), () => setMainText(ta.value)),
+          markdownToolbar(ta, resolvedVars, () => setMainText(ta.value)),
           ta,
           mainMeta.hint ? el("small", { class: "muted", text: mainMeta.hint }) : null),
         itemBlock,
@@ -1472,9 +1654,14 @@ window.MenuTab = (() => {
     if (!draft) return;
     selectedKind = "system";
     selectedId = SYS_SCREENS.some((x) => x.key === key) ? key : "sub";
+    editVariant = "one";
     previewHistory = [];
     renderSidebar();
     renderEditor();
+    const editor = $("screen-editor");
+    if (editor && !editor.hidden && editor.scrollIntoView) {
+      editor.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   }
 
   function init(cb, openLookCb) {

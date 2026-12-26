@@ -448,6 +448,7 @@ func (b *Bot) takeTrial(ctx context.Context, lang string, w *words, chat int64) 
 		}
 	}
 	b.scheduleNotConnected(ctx, chat, u, b.d.Now())
+	b.recordUTMTrial(chat)
 	return fmt.Sprintf(html.EscapeString(w.trialDone), html.EscapeString(what)), &tgate.Keyboard{InlineKeyboard: [][]tgate.Button{{{Text: w.trialOpen, CallbackData: "m"}}}}
 }
 

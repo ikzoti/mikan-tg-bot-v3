@@ -148,3 +148,104 @@ func TestV3DispatcherAndDemoSecurityHeaders(t *testing.T) {
 		t.Fatalf("path traversal = %d, want 404", rr.Code)
 	}
 }
+
+func TestUTMRoutesAndStatusFields(t *testing.T) {
+	_, kvSrv := plustest.NewKV("kvtok")
+	defer kvSrv.Close()
+	kv := plus.NewKV(kvSrv.URL+"/api/v1/addon", "kvtok", nil)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	set := plus.NewStore(kv, log)
+	_ = set.Load(context.Background())
+	utm := plus.NewUTM(kv, log, time.Now)
+	_ = utm.Load(context.Background())
+	stats := plus.NewStats(kv, log, time.Now)
+
+	botUserCalls := 0
+	dp := NewDispatcher(Deps{
+		Version: "3.2.0",
+		Set:     set,
+		Log:     log,
+		Texts:   tgbot.TextEntries,
+		Stats:   stats,
+		UTM:     utm,
+		BotUsername: func(context.Context) string {
+			botUserCalls++
+			return "@shinevpnrobot"
+		},
+		Bot: fakeBroadcaster{},
+	})
+
+	// 1. GET /status exposes ButtonLookSupported=true, bot_username, non-nil utm_campaigns, utm_summary, and diagnose metadata.
+	code, res := dp.Dispatch(context.Background(), http.MethodGet, "/status", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /status = %d", code)
+	}
+	sv := res.(statusView)
+	if !sv.V3.ButtonLookSupported {
+		t.Fatal("ButtonLookSupported should be true")
+	}
+	if sv.BotUsername != "shinevpnrobot" {
+		t.Fatalf("BotUsername = %q, want shinevpnrobot", sv.BotUsername)
+	}
+	// Repeated GET /status must serve BotUsername from statusCache without calling BotUsername again.
+	code, res = dp.Dispatch(context.Background(), http.MethodGet, "/status", nil)
+	if code != http.StatusOK || res.(statusView).BotUsername != "shinevpnrobot" {
+		t.Fatalf("cached GET /status failed: code=%d res=%+v", code, res)
+	}
+	if botUserCalls != 1 {
+		t.Fatalf("expected BotUsername cached inside statusCache (1 call), got %d calls", botUserCalls)
+	}
+	if sv.UTMCampaigns == nil || len(sv.UTMCampaigns) != 0 {
+		t.Fatalf("initial UTMCampaigns = %#v, want non-nil empty slice", sv.UTMCampaigns)
+	}
+	rawStatus, _ := json.Marshal(sv)
+	if !strings.Contains(string(rawStatus), `"utm_campaigns":[]`) {
+		t.Fatalf("expected utm_campaigns serialized as [], got: %s", string(rawStatus))
+	}
+
+	// 2. POST /utm strips optional leading ad_ prefix, creates a campaign, and returns 200 {utm_campaigns, utm_summary}.
+	code, res = dp.Dispatch(context.Background(), http.MethodPost, "/utm", json.RawMessage(`{"code":"AD_tg_tech","name":"IT News","note":"24/48","budget_rub":800}`))
+	if code != http.StatusOK {
+		t.Fatalf("POST /utm = %d (%+v)", code, res)
+	}
+	m := res.(map[string]any)
+	camps := m["utm_campaigns"].([]plus.UTMCampaign)
+	sum := m["utm_summary"].(plus.UTMSummary)
+	if len(camps) != 1 || camps[0].Code != "tg_tech" || camps[0].BudgetRub != 800 || sum.Campaigns != 1 || sum.BudgetRub != 800 {
+		t.Fatalf("unexpected POST /utm result: camps=%+v sum=%+v", camps, sum)
+	}
+
+	// 3. POST /utm validation error returns 400 apiError (and wrapped 400 via HandleUIRPC).
+	code, res = dp.Dispatch(context.Background(), http.MethodPost, "/utm", json.RawMessage(`{"code":"bad code!","name":"Bad"}`))
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid POST /utm status = %d, want 400", code)
+	}
+	ae := res.(apiError)
+	if ae.Field != "code" {
+		t.Fatalf("invalid POST /utm field = %q, want code", ae.Field)
+	}
+	rpcErr, err := dp.HandleUIRPC(context.Background(), v3.UIRPCCtx{}, v3.UIRPCBody{
+		Method: "http",
+		Params: json.RawMessage(`{"method":"POST","path":"/utm","body":{"code":"ok_code","budget_rub":-5}}`),
+	})
+	if err != nil {
+		t.Fatalf("HandleUIRPC validation err: %v", err)
+	}
+	errMap := rpcErr.(map[string]any)
+	if errMap["__rpc_error"] != true || errMap["status"] != http.StatusBadRequest || errMap["field"] != "budget_rub" {
+		t.Fatalf("unexpected wrapped 400 error: %+v", errMap)
+	}
+
+	// 4. DELETE /utm strips optional leading ad_ prefix, removes the campaign, and returns updated list/summary.
+	code, res = dp.Dispatch(context.Background(), http.MethodDelete, "/utm", json.RawMessage(`{"code":"ad_tg_tech"}`))
+	if code != http.StatusOK {
+		t.Fatalf("DELETE /utm = %d (%+v)", code, res)
+	}
+	m2 := res.(map[string]any)
+	camps2 := m2["utm_campaigns"].([]plus.UTMCampaign)
+	sum2 := m2["utm_summary"].(plus.UTMSummary)
+	if len(camps2) != 0 || sum2.Campaigns != 0 {
+		t.Fatalf("unexpected DELETE /utm result: camps=%+v sum=%+v", camps2, sum2)
+	}
+}

@@ -263,10 +263,10 @@ window.K = (() => {
   }
 
   function ask(btn, question, yes, yesLabel = "Да", onCancel = null) {
-    const box = el("span", { class: "ask-box" },
+    const box = el("span", { class: "ask-box", onclick: (ev) => ev.stopPropagation() },
       el("span", { text: question }),
-      el("button", { type: "button", class: "btn tiny danger", text: yesLabel, onclick: () => { box.replaceWith(btn); yes(); } }),
-      el("button", { type: "button", class: "btn tiny", text: "Отмена", onclick: () => { box.replaceWith(btn); if (onCancel) onCancel(); } }));
+      el("button", { type: "button", class: "btn tiny danger", text: yesLabel, onclick: (ev) => { ev.stopPropagation(); box.replaceWith(btn); yes(); } }),
+      el("button", { type: "button", class: "btn tiny", text: "Отмена", onclick: (ev) => { ev.stopPropagation(); box.replaceWith(btn); if (onCancel) onCancel(); } }));
     btn.replaceWith(box);
   }
 
@@ -764,6 +764,7 @@ window.K = (() => {
     const sampleVars = baseVars ? { ...baseVars, ...(extraVars || {}) } : (extraVars || null);
     body.innerHTML = renderMarkdown(text || "", sampleVars);
     bubble.append(body);
+    bubble.append(el("div", { class: "tg-meta" }, el("span", { class: "tg-time", text: "16:20" })));
 
     const lib = appCtx.getLibrary() || [];
     const libMap = new Map(lib.map((x) => [x.id, x]));
@@ -812,10 +813,77 @@ window.K = (() => {
     return el("div", {}, bubble, kb.childElementCount ? kb : null);
   }
 
+  let previewTheme = "";
+  let previewThemeWired = false;
+
+  function detectDefaultPreviewTheme() {
+    try {
+      if (typeof localStorage !== "undefined") {
+        const saved = localStorage.getItem("mikan_tg_preview_theme");
+        if (saved === "dark" || saved === "light") return saved;
+      }
+    } catch {}
+    try {
+      if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+        return "dark";
+      }
+    } catch {}
+    return "light";
+  }
+
+  function applyPreviewTheme(theme, persist = false) {
+    previewTheme = theme === "dark" ? "dark" : "light";
+    const frame = $("live-preview-frame");
+    if (frame) frame.setAttribute("data-tg-theme", previewTheme);
+    const darkBtn = $("tg-theme-dark");
+    const lightBtn = $("tg-theme-light");
+    if (darkBtn) {
+      darkBtn.classList.toggle("active", previewTheme === "dark");
+      darkBtn.setAttribute("aria-pressed", String(previewTheme === "dark"));
+    }
+    if (lightBtn) {
+      lightBtn.classList.toggle("active", previewTheme === "light");
+      lightBtn.setAttribute("aria-pressed", String(previewTheme === "light"));
+    }
+    if (persist) {
+      try {
+        if (typeof localStorage !== "undefined") localStorage.setItem("mikan_tg_preview_theme", previewTheme);
+      } catch {}
+    }
+  }
+
+  function ensurePreviewTheme() {
+    if (!previewTheme) previewTheme = detectDefaultPreviewTheme();
+    if (!previewThemeWired) {
+      const darkBtn = $("tg-theme-dark");
+      const lightBtn = $("tg-theme-light");
+      if (darkBtn && lightBtn) {
+        previewThemeWired = true;
+        darkBtn.onclick = () => applyPreviewTheme("dark", true);
+        lightBtn.onclick = () => applyPreviewTheme("light", true);
+      }
+    }
+    applyPreviewTheme(previewTheme, false);
+  }
+
+  function brandInitial(brand) {
+    const clean = String(brand || "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    const first = clean ? Array.from(clean)[0] : "M";
+    return (first || "M").toUpperCase();
+  }
+
   // Update permanent sticky right column ("Как увидит подписчик")
   function setLivePreview({ subtitle, tip, text, rows, media, sim, simControls, onNavigate, onSystemAction, onBack, extraRows, extraVars }) {
     const stage = $("live-preview-stage");
     if (!stage) return;
+    ensurePreviewTheme();
+    const brand = (appCtx.getView()?.brand) || "Мой VPN";
+    const titleNode = $("tg-chat-title");
+    if (titleNode) titleNode.textContent = brand;
+    const avatarNode = $("tg-chat-avatar");
+    if (avatarNode) avatarNode.textContent = brandInitial(brand);
+    const subNode = $("tg-chat-sub");
+    if (subNode) subNode.textContent = "бот";
     $("live-preview-sub").textContent = subtitle || "С примером данных";
     const backBtn = $("live-preview-back");
     if (onBack) {
@@ -914,10 +982,12 @@ window.K = (() => {
     return s;
   }
 
+  ensurePreviewTheme();
+
   return {
     $, clone, newID, el, rpc, hasBridge, hasBridgeCap, bridgeDownload, failText, ago, fmtTime, showError, toast, copyText, ask,
     STYLE_NAMES, MEDIA_NAMES, EMOJI_ID_RE,
-    renderMarkdown, bindApp, tariffChips, emojiInput, markdownToolbar,
+    renderMarkdown, bindApp, getMenu: () => appCtx.getMenu(), tariffChips, emojiInput, markdownToolbar,
     attachment, mediaEditor, rowsEditor, tgPreview, setLivePreview, messageEditor, statsText,
   };
 })();

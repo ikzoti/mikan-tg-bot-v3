@@ -27,6 +27,9 @@ func (b *Bot) referralEnabled() bool {
 	return b.x != nil && b.x.e.Referrals != nil && b.referralConfig().Enabled
 }
 
+// BotUsername returns the bot's Telegram username (without leading @) from settings or Telegram getMe.
+func (b *Bot) BotUsername(ctx context.Context) string { return b.botUsername(ctx) }
+
 func (b *Bot) botUsername(ctx context.Context) string {
 	if u := strings.TrimPrefix(strings.TrimSpace(b.referralConfig().BotUsername), "@"); u != "" {
 		return u

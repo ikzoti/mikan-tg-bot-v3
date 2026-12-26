@@ -43,6 +43,7 @@ const (
 	tplTrafficItem = "traffic.item"
 	tplDevice      = "device.screen"
 	tplReferral    = "referral.screen"
+	tplDiagnose    = "diagnose.screen"
 )
 
 // lineHint is said of every template.
@@ -90,6 +91,9 @@ var screenTemplates = []screenTpl{
 	{tplReferral, "«Пригласить друга» — реферальный экран", "{brand} {first_name} {ref_link} {ref_code} {ref_invited} {ref_paid} {ref_earned} {ref_earned_days} {ref_earned_rub} {ref_reward} {friend_bonus}",
 		"{ref_link} — персональная ссылка, {ref_reward} — награда пригласившему («+7 дней» или «50 ₽»), {friend_bonus} — бонус другу (пусто, если выключен), {ref_invited}/{ref_paid}/{ref_earned} — статистика.",
 		"**🎁 Пригласи друга**\n\nОтправь другу свою ссылку — когда он оплатит подписку, тебе начислится **{ref_reward}**.\nДруг тоже получит **{friend_bonus}** после первой оплаты.\n\n├ 👥 Перешли: **{ref_invited}**\n├ 💳 Оплатили: **{ref_paid}**\n└ ✨ Получено: **{ref_earned}**\n\nТвоя ссылка:\n`{ref_link}`"},
+	{tplDiagnose, "«Не работает VPN?» — экран авто-диагностики", "{brand} {first_name} {name} {status_icon} {verdict} {details} {checklist} {down_nodes}",
+		"{status_icon} — эмодзи статуса (✅/⚠️/⛔️/🔧), {verdict} — итог проверки, {details} — подробности по подписке и лимитам, {down_nodes} — список недоступных серверов (скрывается, если все работают), {checklist} — пошаговые советы.",
+		"**{status_icon} Диагностика · {brand}**\n\n**{verdict}**\n{details}\n{down_nodes}\n\n{checklist}"},
 }
 
 func templateBase(key string) string {

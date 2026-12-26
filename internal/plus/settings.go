@@ -29,6 +29,7 @@ var SystemScreenMediaKeys = map[string]string{
 	"traffic":  "traffic.screen",
 	"device":   "device.screen",
 	"referral": "referral.screen",
+	"diagnose": "diagnose.screen",
 }
 
 // Settings are saved as one JSON value in the panel KV store (key "settings").
@@ -91,6 +92,7 @@ var Buttons = []Button{
 	bt("qr", "QR-код", "кнопка QR-кода на экране подключения"),
 	bt("renew", "Продлить", "продление подписки"),
 	bt("support", "Поддержка", "ссылка поддержки"),
+	bt("diagnose", "Не работает VPN?", "кнопка быстрой авто-диагностики подписки"),
 	bt("app", "Страница подписки (Mini App)", "веб-приложение панели"),
 	bt("promo", "Промокоды", "поле промокода"),
 	bt("subs", "Мои подписки", "переключение подписок"),

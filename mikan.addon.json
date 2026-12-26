@@ -1,7 +1,7 @@
 {
   "manifest": 3,
   "ref": "ikzoti/mikan-tg-bot-v3",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "name": {
     "ru": "Telegram-бот подписчиков (v3)",
     "en": "Telegram Subscribers Bot (v3)"
@@ -275,7 +275,7 @@
       ]
     },
     "ui": {
-      "bundle": "sha256:0aaf494a1d635fb3ea60cb1537b06fa8ef749c1a00681a8d773840eaf3139d42",
+      "bundle": "sha256:2b35b29c2559b74eeb127e2d98f9ee949fe8320c3a58854df1bb9d39a4ab2c15",
       "pages": [
         {
           "id": "settings",

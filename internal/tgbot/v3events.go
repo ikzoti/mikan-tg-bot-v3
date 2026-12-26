@@ -85,6 +85,7 @@ func (b *Bot) HandleNotice(ctx context.Context, id int64, n v3.BotNotice) error 
 				termDays, _ = strconv.ParseInt(n.VarString("days"), 10, 64)
 			}
 			b.processReferralReward(ctx, id, n.TgID, p, u, termDays)
+			b.recordUTMPayment(id, n.TgID, p)
 		} else {
 			b.refunded(ctx, n.TgID, p, u)
 		}
@@ -227,6 +228,14 @@ func (b *Bot) markNoticeTold(id int64) {
 //  2. Granted staff chat / forum topic (rule.Chat != 0, optional rule.ThreadID)
 //  3. Subscriber private chat (ev.Subject.TgID)
 func (b *Bot) HandleV3Event(ctx context.Context, v3Client *v3.Client, ev v3.EventEnvelope) error {
+	if ev.Type == "node.down" || ev.Type == "node.up" {
+		if name := extractNodeName(ev.Data); name != "" {
+			b.RecordNodeStatus(name, ev.Type == "node.down", ev.At)
+		}
+	}
+	if ev.Type == "trial.started" && ev.Subject.TgID != 0 {
+		b.recordUTMTrial(ev.Subject.TgID)
+	}
 	if b.x == nil || b.x.e.Auto == nil {
 		return nil
 	}

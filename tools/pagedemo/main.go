@@ -110,7 +110,7 @@ func main() {
 	mux.HandleFunc("/api/v1/addon/session", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"token": "mat_demo", "expires_in": 900, "addon_api": "3.0",
-			"addon": map[string]any{"iid": "i_demo", "ref": v3.DefaultRef, "version": "3.0.1", "epoch": 1},
+			"addon": map[string]any{"iid": "i_demo", "ref": v3.DefaultRef, "version": "3.2.0", "epoch": 1},
 			"grant": map[string]any{
 				"rev": 1, "state": "active",
 				"scopes": []map[string]any{
@@ -121,6 +121,8 @@ func main() {
 					{"scope": "accounts:read", "objects": "subject"},
 					{"scope": "accounts:act", "objects": "subject"},
 					{"scope": "users:read", "objects": "all", "fields": []string{"pii"}},
+					{"scope": "users:grant"},
+					{"scope": "balance:credit"},
 					{"scope": "catalog:read"},
 					{"scope": "service:read"},
 					{"scope": "events.nodes:read"},
@@ -176,7 +178,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	v3Client := v3.NewClient(v3.Config{APIURL: panelSrv.URL, BootstrapRaw: "mab_demo", Version: "3.0.1"})
+	v3Client := v3.NewClient(v3.Config{APIURL: panelSrv.URL, BootstrapRaw: "mab_demo", Version: "3.2.0"})
 	_, _ = v3Client.Handshake(ctx)
 	_, _ = v3Client.RefreshChats(ctx)
 
@@ -188,12 +190,16 @@ func main() {
 	auto := plus.NewAuto(kvc, log, time.Now)
 	chats := plus.NewChats(kvc, log, time.Now)
 	stats := plus.NewStats(kvc, log, time.Now)
+	refs := plus.NewReferrals(kvc, log, time.Now)
+	utm := plus.NewUTM(kvc, log, time.Now)
 	if *fresh {
 		_ = set.Load(ctx)
 		_ = menu.Load(ctx)
 		_ = auto.Load(ctx)
 		_ = chats.Load(ctx)
 		_ = stats.Load(ctx)
+		_ = refs.Load(ctx)
+		_ = utm.Load(ctx)
 	} else {
 		demoSettings := plus.Default()
 		demoSettings.Look.On = true
@@ -205,6 +211,8 @@ func main() {
 			{ID: "5397874997366667679", Name: "Поддержка", Char: "🎧"},
 			{ID: "5247177329528056579", Name: "QR-код", Char: "📷"},
 		}
+		demoSettings.Referral.Enabled = true
+		demoSettings.Referral.BotUsername = "shinevpnrobot"
 		demoSettings.TestChat = 123456789
 		_, _ = set.Save(ctx, demoSettings)
 		_, _ = menu.Save(ctx, plus.StarterMenu(), func(m *plus.Menu, t int64) { m.Saved = t })
@@ -222,6 +230,94 @@ func main() {
 				stats.Pressed("m.paid_new", 1000+i)
 			}
 		}
+
+		// Seed realistic referral stats.
+		_ = refs.Load(ctx)
+		nowUnix := time.Now().Unix()
+		for invIdx := int64(1); invIdx <= 4; invIdx++ {
+			invTg := 2000 + invIdx
+			refs.CodeFor(invTg, fmt.Sprintf("acc_%d", invTg))
+			for j := int64(1); j <= 3; j++ {
+				friendTg := 3000 + invIdx*10 + j
+				if refs.Bind(friendTg, invTg, nowUnix-3600*j) && j <= 2 {
+					tx := fmt.Sprintf("demo_ref_%d_%d", invIdx, j)
+					if _, _, ok := refs.ClaimReward(tx, friendTg, 0, true); ok {
+						refs.CommitReward(tx, friendTg, invTg, 7, 0, nowUnix-1800*j)
+					}
+				}
+			}
+		}
+		_ = refs.Flush(ctx)
+
+		// Seed 4 realistic UTM advertising campaigns.
+		_ = utm.Load(ctx)
+		seedCampaigns := []plus.UTMCampaign{
+			{Code: "post_ny", Name: "Новогодний пост в ТГК", Note: "Закреп в основном канале @shinevpnnews", BudgetRub: 0, CreatedAt: nowUnix - 1*86400},
+			{Code: "tg_tech", Name: "Канал IT News", Note: "Интеграция 24/48 в канале о технологиях", BudgetRub: 800, CreatedAt: nowUnix - 3*86400},
+			{Code: "friends", Name: "Сарафанка", Note: "Ссылка для рекомендаций знакомым", BudgetRub: 0, CreatedAt: nowUnix - 6*86400},
+			{Code: "vk_test", Name: "Тест VK", Note: "Таргет VK Ads · тестовый запуск", BudgetRub: 1000, CreatedAt: nowUnix - 10*86400},
+		}
+		for _, c := range seedCampaigns {
+			_, _ = utm.Upsert(ctx, c)
+		}
+		// post_ny: 34 clicks, 18 trials, 9 buyers, 11 payments, 2690 RUB + 150 Stars
+		var uid int64 = 50000
+		for i := 0; i < 34; i++ {
+			uid++
+			utm.RecordClick(uid, "post_ny", nowUnix-int64(i)*1200)
+			if i < 18 {
+				utm.RecordTrial(uid)
+			}
+			if i < 9 {
+				utm.RecordPayment(fmt.Sprintf("ny_p1_%d", i), uid, 24900, "RUB", nowUnix-int64(i)*600)
+				if i < 2 {
+					utm.RecordPayment(fmt.Sprintf("ny_p2_%d", i), uid, 22450, "RUB", nowUnix-int64(i)*300)
+				}
+				if i == 8 {
+					utm.RecordPayment("ny_stars_1", uid, 150, "XTR", nowUnix-100)
+				}
+			}
+		}
+		// tg_tech (budget 800 RUB): 42 clicks, 21 trials, 8 buyers, 9 payments, 2391 RUB (strong positive ROI)
+		for i := 0; i < 42; i++ {
+			uid++
+			utm.RecordClick(uid, "tg_tech", nowUnix-int64(i)*1500)
+			if i < 21 {
+				utm.RecordTrial(uid)
+			}
+			if i < 8 {
+				utm.RecordPayment(fmt.Sprintf("tech_p1_%d", i), uid, 26900, "RUB", nowUnix-int64(i)*700)
+				if i == 0 {
+					utm.RecordPayment("tech_p2_0", uid, 23900, "RUB", nowUnix-200)
+				}
+			}
+		}
+		// friends: 19 clicks, 12 trials, 6 buyers, 7 payments, 1590 RUB
+		for i := 0; i < 19; i++ {
+			uid++
+			utm.RecordClick(uid, "friends", nowUnix-int64(i)*2000)
+			if i < 12 {
+				utm.RecordTrial(uid)
+			}
+			if i < 6 {
+				utm.RecordPayment(fmt.Sprintf("fr_p1_%d", i), uid, 22900, "RUB", nowUnix-int64(i)*900)
+				if i == 0 {
+					utm.RecordPayment("fr_p2_0", uid, 21600, "RUB", nowUnix-400)
+				}
+			}
+		}
+		// vk_test (budget 1000 RUB): 28 clicks, 7 trials, 2 buyers, 2 payments, 498 RUB (negative ROI)
+		for i := 0; i < 28; i++ {
+			uid++
+			utm.RecordClick(uid, "vk_test", nowUnix-int64(i)*1800)
+			if i < 7 {
+				utm.RecordTrial(uid)
+			}
+			if i < 2 {
+				utm.RecordPayment(fmt.Sprintf("vk_p1_%d", i), uid, 24900, "RUB", nowUnix-int64(i)*1000)
+			}
+		}
+		_ = utm.Flush(ctx)
 	}
 
 	users := plus.NewUsers(v3Client, log)
@@ -235,19 +331,22 @@ func main() {
 	evDiag.Record(106, "bot.notice", "payment.paid", nil)
 
 	addonHandler := addon.DemoHandler(addon.Deps{
-		V3:        v3Client,
-		EventDiag: evDiag,
-		Version:   "3.0.1",
-		Set:       set,
-		Log:       log,
-		Texts:     tgbot.TextEntries,
-		Menu:      menu,
-		Auto:      auto,
-		Chats:     chats,
-		Users:     users,
-		Jobs:      jobs,
-		Vars:      tgbot.Vars,
-		Stats:     stats,
+		V3:          v3Client,
+		EventDiag:   evDiag,
+		Version:     "3.2.0",
+		Set:         set,
+		Log:         log,
+		Texts:       tgbot.TextEntries,
+		Menu:        menu,
+		Auto:        auto,
+		Chats:       chats,
+		Users:       users,
+		Jobs:        jobs,
+		Vars:        tgbot.Vars,
+		Stats:       stats,
+		Referrals:   refs,
+		UTM:         utm,
+		BotUsername: func(context.Context) string { return "shinevpnrobot" },
 		GuardMetrics: func() guard.Metrics {
 			return guard.Metrics{DroppedNonPrivate: 3, RateLimited: 14, LinkThrottled: 2, FreshThrottled: 4}
 		},

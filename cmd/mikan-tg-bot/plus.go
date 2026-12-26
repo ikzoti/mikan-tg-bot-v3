@@ -25,6 +25,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		Broadcasts: plus.NewBroadcasts(kv),
 		Stats:      plus.NewStats(kv, a.log, time.Now),
 		Referrals:  plus.NewReferrals(kv, a.log, time.Now),
+		UTM:        plus.NewUTM(kv, a.log, time.Now),
 	}
 	a.bot.PlusExtras(ex)
 
@@ -49,6 +50,8 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		Vars:            tgbot.Vars,
 		Stats:           ex.Stats,
 		Referrals:       ex.Referrals,
+		UTM:             ex.UTM,
+		BotUsername:     a.bot.BotUsername,
 		BuiltinDefaults: a.bot.BuiltinDefaults,
 		PanelNotify:     a.bot.PanelNotify,
 		Brand:           a.backend.Brand,
@@ -56,7 +59,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 	})
 
 	waitReady := func(ctx context.Context) error {
-		for ctx.Err() == nil && (!ex.Auto.Loaded() || !ex.Chats.Loaded()) {
+		for ctx.Err() == nil && (!ex.Auto.Loaded() || !ex.Chats.Loaded() || !ex.UTM.Loaded() || !ex.Referrals.Loaded()) {
 			sleep(ctx, 250*time.Millisecond)
 		}
 		if ctx.Err() != nil {
@@ -137,6 +140,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		ex.Chats.Run,
 		ex.Stats.Run,
 		ex.Referrals.Run,
+		ex.UTM.Run,
 		a.bot.AutoRun,
 		a.bot.BroadcastRun,
 		func(ctx context.Context) {

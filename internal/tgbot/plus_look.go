@@ -302,7 +302,7 @@ func dressButton(btn map[string]any, primary, fallback string, set *plus.Setting
 
 var codeKeys = map[string]string{
 	"m": "home", "s": "sub", "d": "devices", "dp": "devices", "c": "connect", "qr": "qr", "r": "renew", "ru": "renew", "w": "subs",
-	"b": "buy", "tr": "trial", "fp": "free", "bl": "balance", "bt": "topup", "bx": "cancel", "rf": "referral",
+	"b": "buy", "tr": "trial", "fp": "free", "bl": "balance", "bt": "topup", "bx": "cancel", "rf": "referral", "dg": "diagnose",
 	"x": "traffic", "xu": "traffic", "xk": "package",
 	"e": "buy_device", "ep": "pay",
 	"rl": "newlink", "rm": "remove", "rd": "confirm", "rn": "confirm", "du": "confirm", "ta": "confirm",

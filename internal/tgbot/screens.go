@@ -82,6 +82,9 @@ func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice s
 	case "rf":
 		t, kb := b.referralScreen(ctx, cfg, w, chat, notice)
 		return b.screenPage("referral", t, kb)
+	case "dg":
+		t, kb := b.diagnoseScreen(ctx, cfg, w, chat, notice, list, u, ok)
+		return b.screenPage("diagnose", t, kb)
 	}
 	if !ok {
 		if page, shown := b.treeFor(ctx, cfg, w, chat, "m", "", notice, subsOf{list: list, u: u, ok: ok}); shown {
