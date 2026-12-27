@@ -93,6 +93,21 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 	if err != nil {
 		return err
 	}
+	// trySend sends payload and, if Mikan's Bot API proxy rejects a referral share URL
+	// with 403 link_host_denied, retries with callback_data "rf:share" preserving look.
+	trySend := func(payload []byte) ([]byte, error) {
+		err := send(payload)
+		if IsLinkHostDenied(err) {
+			if fb, ok := rewriteShareURLToCallback(payload); ok {
+				err2 := send(fb)
+				if !IsLinkHostDenied(err2) {
+					c.shareURLDenied.Store(true)
+				}
+				return fb, err2
+			}
+		}
+		return payload, err
+	}
 	// plus: the look (icons, colours, custom emoji) goes on what is sent; a body Telegram
 	// refuses with it goes again as it was, so a wrong icon never costs a message.
 	if c.suppressButtonStyle {
@@ -107,24 +122,15 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 					dressed = stripped
 				}
 			}
-			err := send(dressed)
-			if IsLinkHostDenied(err) {
-				if fb, ok2 := rewriteShareURLToCallback(dressed); ok2 {
-					c.shareURLDenied.Store(true)
-					err = send(fb)
-					if !Refused(err) {
-						return err
-					}
-					dressed = fb
-				}
-			}
+			var err error
+			dressed, err = trySend(dressed)
 			if !Refused(err) {
 				return err
 			}
 			// If a panel/Telegram rejects only button "style" (e.g. unpatched rc.1),
 			// retry without style first so icon_custom_emoji_id and <tg-emoji> survive.
 			if noStyle, ok2 := stripButtonStyle(dressed); ok2 {
-				err2 := send(noStyle)
+				_, err2 := trySend(noStyle)
 				if !Refused(err2) {
 					return err2
 				}
@@ -134,19 +140,12 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 			}
 		}
 	}
-	err = send(body)
-	if IsLinkHostDenied(err) {
-		if fb, ok := rewriteShareURLToCallback(body); ok {
-			c.shareURLDenied.Store(true)
-			body = fb
-			err = send(body)
-		}
-	}
+	body, err = trySend(body)
 	// plus: the admin's own icons/styles ride in the body itself; try dropping only
 	// button style first, then strip all look so a bad icon/style never costs a message.
 	if Refused(err) {
 		if noStyle, ok := stripButtonStyle(body); ok {
-			err2 := send(noStyle)
+			_, err2 := trySend(noStyle)
 			if !Refused(err2) {
 				return err2
 			}
@@ -155,7 +154,8 @@ func (c *Client) sendWithLook(method string, in any, send func([]byte) error) er
 			if c.refused != nil {
 				c.refused(method, err)
 			}
-			return send(plain)
+			_, err2 := trySend(plain)
+			return err2
 		}
 	}
 	return err
@@ -194,7 +194,7 @@ func unreachable(parent context.Context, err error) error {
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	return fmt.Errorf("%w: %v", ErrUnreachable, err)
+	return fmt.Errorf("%w: %w", ErrUnreachable, err)
 }
 
 // do sends a request made for the Bot API and reads its answer into out.
@@ -205,7 +205,7 @@ func (c *Client) do(parent context.Context, req *http.Request, out any) error {
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 	}()
 	var r struct {
 		OK          bool            `json:"ok"`
@@ -672,10 +672,10 @@ func (c *Client) Forward(parent context.Context, method, contentType string, bod
 	if err != nil {
 		return 0, nil, unreachable(parent, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		return 0, nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		var r struct {
@@ -796,6 +796,7 @@ type job struct {
 
 	tries     int
 	notBefore time.Time
+	gen       uint64 // prioBulk generation stamped at enqueue; mismatched gen cancels retries
 }
 
 // bucket is a token bucket: rate tokens a second, at most burst stored.
@@ -847,7 +848,8 @@ type Outbox struct {
 	total     *bucket
 	bulk      *bucket
 	paused    time.Time           // a 429 without a chat in it stops everything until then
-	chatOff   map[int64]time.Time // a 429 on a reply stops only that chat
+	chatOff   map[int64]time.Time // a 429 on a reply/group stops only that chat
+	bulkGen   uint64              // incremented on PurgeBulk to suppress in-flight bulk retries
 	wake      chan struct{}
 	stopped   chan struct{} // closed when Run ends
 	isStopped bool
@@ -892,6 +894,9 @@ func (o *Outbox) add(j *job) {
 			j.done(context.Canceled)
 		}
 		return
+	}
+	if j.prio == prioBulk {
+		j.gen = o.bulkGen
 	}
 	if j.key != "" {
 		if elem, ok := o.byKey[j.key]; ok {
@@ -994,6 +999,12 @@ func (o *Outbox) next() (*job, time.Duration) {
 		return nil, w
 	}
 	for p := range prioCount {
+		if !p.waits() {
+			if w := o.bulk.wait(now, 1); w > 0 {
+				wait = min(wait, w)
+				break
+			}
+		}
 		for e := o.queues[p].Front(); e != nil; e = e.Next() {
 			j := e.Value.(*job)
 			if o.busy[j.chat] || now.Before(j.notBefore) {
@@ -1006,9 +1017,21 @@ func (o *Outbox) next() (*job, time.Duration) {
 				wait = min(wait, off.Sub(now))
 				continue
 			}
+			if !p.waits() {
+				if bw := o.bulk.wait(now, j.cost); bw > 0 {
+					wait = min(wait, bw)
+					continue
+				}
+			}
 			cb := o.chats[j.chat]
 			if cb == nil {
-				cb = newBucket(o.lim.PerChat, o.lim.Burst, now)
+				rate, burst := o.lim.PerChat, o.lim.Burst
+				if j.chat < 0 {
+					// Telegram group limit is ~20 msgs/min; throttle groups below private chat rate.
+					rate = min(rate, 1.0/3.0)
+					burst = min(burst, 3)
+				}
+				cb = newBucket(rate, burst, now)
 				o.chats[j.chat] = cb
 			}
 			w := max(cb.wait(now, j.cost), o.total.wait(now, j.cost))
@@ -1126,10 +1149,13 @@ func (o *Outbox) finish(j *job, err error) {
 	switch {
 	case err == nil:
 	case errors.As(err, &ae) && ae.Code == 429:
-		// Telegram says how long; a reply's flood is the chat's, the rest the bot's.
+		// Telegram says how long; a reply's, group's, or isolated notice flood is per-chat,
+		// so a busy staff group or single chat never freezes interactive subscribers globally.
 		after := min(max(ae.RetryAfter, time.Second), maxRetryAfter)
-		if j.prio.waits() || j.prio == prioTidy { // plus: a removal does not stop the bot either
-			o.chatOff[j.chat] = now.Add(after)
+		if j.prio.waits() || j.prio == prioTidy || j.chat < 0 || (j.prio == prioNotice && o.total.wait(now, 1) == 0) {
+			if prev := o.chatOff[j.chat]; now.Add(after).After(prev) {
+				o.chatOff[j.chat] = now.Add(after)
+			}
 		} else if now.Add(after).After(o.paused) {
 			o.paused = now.Add(after)
 		}
@@ -1148,6 +1174,12 @@ func (o *Outbox) finish(j *job, err error) {
 		j.tries++
 		j.notBefore = now.Add(time.Duration(j.tries) * 2 * time.Second)
 		retry = j.tries < o.lim.MaxTries
+	}
+	if j.prio == prioBulk && j.gen != o.bulkGen {
+		retry = false
+		if err != nil {
+			err = context.Canceled
+		}
 	}
 	superseded := false
 	if retry && j.key != "" {

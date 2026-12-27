@@ -146,7 +146,10 @@ func (c *Client) readBootstrap() (string, error) {
 func (c *Client) Handshake(ctx context.Context) (SessionResponse, error) {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
+	return c.handshakeLocked(ctx)
+}
 
+func (c *Client) handshakeLocked(ctx context.Context) (SessionResponse, error) {
 	boot, err := c.readBootstrap()
 	if err != nil {
 		return SessionResponse{}, err
@@ -176,7 +179,7 @@ func (c *Client) Handshake(ctx context.Context) (SessionResponse, error) {
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 	}()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBody))
 	if err != nil {
@@ -227,7 +230,7 @@ func (c *Client) uploadUIBundle(ctx context.Context, tok string) error {
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 	}()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -237,14 +240,23 @@ func (c *Client) uploadUIBundle(ctx context.Context, tok string) error {
 }
 
 // RefreshIfNeeded refreshes the mat_ token if the caller saw an expired/stale token,
-// respecting the 6/min handshake rate limit.
+// respecting the 6/min handshake rate limit and coalescing concurrent 401 storms.
 func (c *Client) RefreshIfNeeded(ctx context.Context, staleToken string) error {
 	c.mu.RLock()
 	cur := c.token
-	since := time.Since(c.lastRefresh)
 	c.mu.RUnlock()
 	if cur != "" && cur != staleToken {
 		return nil // another goroutine already refreshed it
+	}
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	c.mu.RLock()
+	cur = c.token
+	since := time.Since(c.lastRefresh)
+	c.mu.RUnlock()
+	if cur != "" && cur != staleToken {
+		return nil
 	}
 	if since < minRefreshCooldown {
 		wait := minRefreshCooldown - since
@@ -256,7 +268,7 @@ func (c *Client) RefreshIfNeeded(ctx context.Context, staleToken string) error {
 		case <-t.C:
 		}
 	}
-	_, err := c.Handshake(ctx)
+	_, err := c.handshakeLocked(ctx)
 	return err
 }
 
@@ -361,7 +373,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, body any, out 
 			return err
 		}
 		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRespBody))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if cancel != nil {
 			cancel()
 		}

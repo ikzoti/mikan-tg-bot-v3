@@ -120,6 +120,7 @@ type addon struct {
 	backend *tgbot.V3Backend
 	running sync.WaitGroup
 	extra   []func(ctx context.Context)
+	ready   func(ctx context.Context) error
 }
 
 func newGatewayTransport() *http.Transport {
@@ -165,6 +166,17 @@ func (a *addon) Run(ctx context.Context) {
 		a.running.Go(func() { f(ctx) })
 	}
 	a.running.Go(func() { a.out.Run(ctx) })
+	if a.ready != nil {
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := a.ready(rctx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			a.log.Warn("proceeding before all KV stores finished initial load", "err", err)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
 	a.running.Go(func() { a.setUp(ctx) })
 	a.updates(ctx)
 }

@@ -72,6 +72,12 @@ test("renderMarkdown escapes XSS payloads and blocks javascript: links", () => {
   const badPrem = K.renderMarkdown('[📱](tg://emoji?id="onload=alert(1))');
   assert.ok(!badPrem.includes('class="tg-custom-emoji"'));
   assert.ok(!badPrem.includes('"onload='));
+
+  // C47: Backticked {var} or tg://emoji inside href must not break out of href attribute or strip target/rel.
+  const tokenBreak = K.renderMarkdown('[Click](https://example.com/`{foo}`)');
+  assert.ok(!tokenBreak.includes('<a href="https://example.com/<code>'), tokenBreak);
+  const emojiBreak = K.renderMarkdown('[Click](https://example.com/[🔥](tg://emoji?id=5397694634510037843))');
+  assert.ok(!emojiBreak.includes('<a href="https://example.com/<span'), emojiBreak);
 });
 
 test("every $(" + '"id"' + ") referenced in UI scripts exists in index.html", () => {
@@ -172,4 +178,34 @@ test("core.js supports Mikan v3 MessageChannel bridge RPC", async () => {
   assert.equal(sent[0].params.method, "GET");
   assert.equal(sent[0].params.path, "/status");
   assert.ok(sent[0].deadline_ms >= 300 && sent[0].deadline_ms <= 15000);
+});
+
+test("core.js treats explicit empty caps: [] as disabled and ignores non-init ports (C48)", () => {
+  const code = readFileSync(new URL("../internal/addon/ui/core.js", import.meta.url), "utf8");
+  let winHandler = null;
+  const parentObj = { postMessage: () => { throw new Error("must not fallback to wildcard window.parent.postMessage"); } };
+  const ctx = {
+    window: {
+      addEventListener: (ev, fn) => { if (ev === "message") winHandler = fn; },
+      parent: parentObj,
+    },
+    document: {
+      addEventListener: () => {},
+      getElementById: () => null,
+    },
+    URL, Map, Set, setTimeout, clearTimeout,
+  };
+  vm.runInNewContext(code, ctx);
+  const K = ctx.window.K;
+
+  const fakePort = { onmessage: null, start: () => {}, postMessage: () => {} };
+  // Non-init message carrying a port must be ignored.
+  winHandler({ source: parentObj, data: { type: "other" }, ports: [fakePort] });
+  assert.equal(K.hasBridge(), false);
+
+  // Explicit empty caps: [] must NOT be treated as all capabilities enabled.
+  winHandler({ source: parentObj, data: { type: "init", bridge: 3, caps: [] }, ports: [fakePort] });
+  assert.equal(K.hasBridge(), true);
+  assert.equal(K.hasBridgeCap("download"), false);
+  assert.equal(K.hasBridgeCap("copy"), false);
 });

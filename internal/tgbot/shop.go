@@ -113,12 +113,7 @@ func (w *words) price(amount int64, currency string) string {
 	return s + " ₽"
 }
 
-// shopList: the tariffs on sale as buttons; prefix is "t" (renew) or "tn" (new).
-func (b *Bot) shopList(ctx context.Context, lang string, w *words, title, prefix, notice string, back []tgate.Button) (string, *tgate.Keyboard) {
-	offers, _ := b.offers(ctx)
-	return b.shopListWithOffers(ctx, lang, w, title, prefix, notice, back, offers)
-}
-
+// shopListWithOffers renders the tariffs on sale as buttons; prefix is "t" (renew) or "tn" (new).
 func (b *Bot) shopListWithOffers(ctx context.Context, lang string, w *words, title, prefix, notice string, back []tgate.Button, offers []billing.Offer) (string, *tgate.Keyboard) {
 	lines := []string{"<b>" + html.EscapeString(title) + "</b>", ""}
 	if notice != "" {
@@ -133,11 +128,14 @@ func (b *Bot) shopListWithOffers(ctx context.Context, lang string, w *words, tit
 	if len(offers) == 0 {
 		lines = append(lines, html.EscapeString(w.payUnavailable))
 	}
+	if len(back) > 0 {
+		rows = append(rows, back)
+	}
 	// plus: the admin's templates of this screen.
 	if text, ok := b.shopListText(ctx, lang, w, title, notice, offers); ok {
-		return text, &tgate.Keyboard{InlineKeyboard: append(rows, back)}
+		return text, &tgate.Keyboard{InlineKeyboard: rows}
 	}
-	return strings.Join(lines, "\n"), &tgate.Keyboard{InlineKeyboard: append(rows, back)}
+	return strings.Join(lines, "\n"), &tgate.Keyboard{InlineKeyboard: rows}
 }
 
 // noteOf is the admin's description of a tariff to follow the line built from its limits:
@@ -199,14 +197,9 @@ func tariffArg(s string) (id int64, days *int64, ok bool) {
 	return id, days, true
 }
 
-// shopTariff: one tariff and a button per way to pay. A tariff sold for several terms
+// shopTariffWithOffers: one tariff and a button per way to pay. A tariff sold for several terms
 // shows its terms first, a button each. arg is <id> or <id>.<days>; prefix is the screen's
 // ("tn" new, "t" renew), pay the pay buttons' ("pn", "py").
-func (b *Bot) shopTariff(ctx context.Context, lang string, w *words, arg, prefix, pay string, back []tgate.Button) (string, *tgate.Keyboard) {
-	offers, av := b.offers(ctx)
-	return b.shopTariffWithOffers(ctx, lang, w, arg, prefix, pay, back, offers, av)
-}
-
 func (b *Bot) shopTariffWithOffers(ctx context.Context, lang string, w *words, arg, prefix, pay string, back []tgate.Button, offers []billing.Offer, av billing.Available) (string, *tgate.Keyboard) {
 	id, days, valid := tariffArg(arg)
 	if !valid {

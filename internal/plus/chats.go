@@ -112,7 +112,8 @@ func (c *Chats) Seen(tg int64, name string, start bool) bool {
 		ch = c.chat(tg, true)
 		ch.First, ch.Start = now, start
 	} else if ch.First == 0 {
-		ch.First = now
+		ch.First, ch.Start = now, start
+		c.touch(tg)
 	}
 	if isNew || ch.Blocked != 0 || now-ch.Seen >= 24*3600 {
 		ch.Seen = now

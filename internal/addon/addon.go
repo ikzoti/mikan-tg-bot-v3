@@ -387,11 +387,24 @@ func v3RuntimeInfo(c *v3.Client) v3RuntimeView {
 	return v
 }
 
+func storesLoaded(d Deps) bool {
+	if d.Set != nil && !d.Set.Loaded() {
+		return false
+	}
+	if d.Menu != nil && !d.Menu.Loaded() {
+		return false
+	}
+	if d.Auto != nil && !d.Auto.Loaded() {
+		return false
+	}
+	return true
+}
+
 func status(ctx context.Context, d Deps, sc *statusCache) statusView {
 	v := statusView{
 		V3:          v3RuntimeInfo(d.V3),
 		Version:     d.Version,
-		Loaded:      d.Set.Loaded(),
+		Loaded:      storesLoaded(d),
 		Settings:    d.Set.Get(),
 		Defaults:    plus.Default(),
 		StarterMenu: plus.StarterMenu(),
@@ -631,6 +644,11 @@ func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body
 		return http.StatusOK, diagnostics(ctx, d)
 
 	case "PUT /settings":
+		if d.Set != nil && !d.Set.Loaded() {
+			if err := d.Set.Load(ctx); err != nil || !d.Set.Loaded() {
+				return http.StatusServiceUnavailable, apiError{Code: "loading", Message: "настройки ещё загружаются из панели"}
+			}
+		}
 		var next plus.Settings
 		if err := unmarshalBody(body, &next); err != nil {
 			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
@@ -653,6 +671,11 @@ func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body
 		if d.Menu == nil {
 			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "конструктор меню недоступен"}
 		}
+		if !d.Menu.Loaded() {
+			if err := d.Menu.Load(ctx); err != nil || !d.Menu.Loaded() {
+				return http.StatusServiceUnavailable, apiError{Code: "loading", Message: "меню ещё загружается из панели"}
+			}
+		}
 		var next plus.Menu
 		if err := unmarshalBody(body, &next); err != nil {
 			return http.StatusBadRequest, apiError{Code: "bad_request", Message: err.Error()}
@@ -669,6 +692,11 @@ func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body
 	case "PUT /auto":
 		if d.Auto == nil {
 			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "автоматизации недоступны"}
+		}
+		if !d.Auto.Loaded() {
+			if err := d.Auto.Load(ctx); err != nil || !d.Auto.Loaded() {
+				return http.StatusServiceUnavailable, apiError{Code: "loading", Message: "автоматизации ещё загружаются из панели"}
+			}
 		}
 		var next plus.Auto
 		if err := unmarshalBody(body, &next); err != nil {
@@ -755,9 +783,15 @@ func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body
 		return http.StatusOK, map[string]int{"added": added, "total": total, "blocked": blocked}
 
 	case "GET /export":
+		if !storesLoaded(d) {
+			return http.StatusServiceUnavailable, apiError{Code: "loading", Message: "настройки ещё загружаются из панели"}
+		}
 		return http.StatusOK, exportOf(d)
 
 	case "POST /export/telegram":
+		if !storesLoaded(d) {
+			return http.StatusServiceUnavailable, apiError{Code: "loading", Message: "настройки ещё загружаются из панели"}
+		}
 		sender, ok := d.Bot.(DocumentSender)
 		if !ok || sender == nil {
 			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "отправка файла в Telegram недоступна"}
@@ -889,6 +923,11 @@ func (dp *Dispatcher) Dispatch(ctx context.Context, method, rpcPath string, body
 	case "POST /survey/reset":
 		if d.Surveys == nil {
 			return http.StatusServiceUnavailable, apiError{Code: "unavailable", Message: "опрос недоступен"}
+		}
+		if !d.Surveys.Loaded() {
+			if err := d.Surveys.Load(ctx); err != nil || !d.Surveys.Loaded() {
+				return http.StatusServiceUnavailable, apiError{Code: "loading", Message: "статистика опроса ещё загружается из панели"}
+			}
 		}
 		if err := d.Surveys.Reset(ctx); err != nil {
 			return saveError(d, "survey_reset", err)

@@ -36,7 +36,7 @@ func formatPublicKey(pub ed25519.PublicKey) (string, error) {
 func parsePublicKey(s string) (ed25519.PublicKey, error) {
 	b64, ok := strings.CutPrefix(strings.TrimSpace(s), "ed25519:")
 	if !ok {
-		return nil, fmt.Errorf("publisher.key must start with ed25519:")
+		return nil, fmt.Errorf("publisher.key must start with ed25519 prefix")
 	}
 	der, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {

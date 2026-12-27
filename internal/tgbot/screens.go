@@ -32,6 +32,9 @@ func (b *Bot) menuSupport(ctx context.Context, cfg Config) string {
 }
 
 func (b *Bot) screen(ctx context.Context, cfg Config, chat int64, data, notice string) menuPage {
+	if TgIDFromContext(ctx) == 0 && chat > 0 {
+		ctx = WithTgID(ctx, chat)
+	}
 	w := wordsFor(cfg.Lang)
 	cmd, arg, _ := strings.Cut(data, ":")
 	switch {
@@ -519,13 +522,13 @@ func (b *Bot) devices(ctx context.Context, w *words, u db.User, cmd string, id i
 func deviceName(w *words, d db.BoundDevice) string {
 	switch {
 	case d.Name != "":
-		return d.Name
+		return neutralizePlaceholders(d.Name)
 	case d.Hwid == "":
 		return w.sharedPlace
 	case d.Model != "":
-		return d.Model
+		return neutralizePlaceholders(d.Model)
 	case d.Os != "":
-		return strings.TrimSpace(d.Os + " " + d.OsVersion)
+		return neutralizePlaceholders(strings.TrimSpace(d.Os + " " + d.OsVersion))
 	}
 	return w.device
 }
@@ -535,7 +538,7 @@ func (b *Bot) act(ctx context.Context, cfg Config, chat int64, data string) (scr
 	id, _ := strconv.ParseInt(arg, 10, 64)
 	// Enforce channel gate before running mutating actions (except ungated payment flows xu/ru).
 	switch cmd {
-	case "du", "rn", "rd", "u", "su":
+	case "du", "rn", "rd", "u", "su", "bt", "ba", "bx":
 		if !b.passes(ctx, cfg, chat, false) {
 			return "m", ""
 		}
@@ -740,13 +743,4 @@ func formatPoolTraffic(w *words, p Pool) string {
 
 func formatPoolLine(w *words, p Pool) string {
 	return p.Name + ": " + formatPoolTraffic(w, p)
-}
-
-func (b *Bot) poolLines(ctx context.Context, w *words, userID int64) []string {
-	pools := b.poolsOf(ctx, userID)
-	out := make([]string, 0, len(pools))
-	for _, p := range pools {
-		out = append(out, formatPoolLine(w, p))
-	}
-	return out
 }

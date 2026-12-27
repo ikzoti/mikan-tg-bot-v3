@@ -312,12 +312,14 @@ func (u *Users) All(ctx context.Context) ([]Sub, error) {
 	return out, errors.New("users: pagination did not terminate")
 }
 
+const maxUsersSnapshotAge = 45 * time.Minute
+
 func (u *Users) OfTg(ctx context.Context, tg int64) ([]Sub, error) {
 	if tg <= 0 {
 		return nil, nil
 	}
-	byTg, at, _ := u.Snapshot()
-	if !at.IsZero() {
+	byTg, at, err := u.Snapshot()
+	if err == nil && !at.IsZero() && time.Since(at) <= 15*time.Minute {
 		return slices.Clone(byTg[tg]), nil
 	}
 	return u.FreshOfTg(ctx, tg)
@@ -420,6 +422,10 @@ func (u *Users) Refresh(ctx context.Context) error {
 	defer u.mu.Unlock()
 	u.err = err
 	if err != nil {
+		if errors.Is(err, ErrNoUsersAll) {
+			u.byTg = nil
+			u.at = time.Time{}
+		}
 		return err
 	}
 	byTg := map[int64][]Sub{}
@@ -433,11 +439,15 @@ func (u *Users) Refresh(ctx context.Context) error {
 }
 
 // Snapshot returns the last known subscribers map. A transient refresh error does not
-// invalidate a previously loaded snapshot (callers still check !at.IsZero()).
+// immediately invalidate a recent snapshot, but a revoked scope (ErrNoUsersAll) or
+// staleness past maxUsersSnapshotAge surfaces u.err.
 func (u *Users) Snapshot() (byTg map[int64][]Sub, at time.Time, err error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if !u.at.IsZero() {
+		if u.err != nil && time.Since(u.at) > maxUsersSnapshotAge {
+			return nil, time.Time{}, u.err
+		}
 		return u.byTg, u.at, nil
 	}
 	return u.byTg, u.at, u.err

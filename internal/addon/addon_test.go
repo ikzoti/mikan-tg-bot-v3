@@ -134,7 +134,7 @@ func TestV3DispatcherAndDemoSecurityHeaders(t *testing.T) {
 	// 4. DemoHandler serves UI with strict v3 CSP (font-src 'self', no data:) and blocks path traversal.
 	h := DemoHandler(deps)
 	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/ui/index.html", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/ui/index.html", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("/ui/index.html = %d", rr.Code)
 	}
@@ -143,7 +143,7 @@ func TestV3DispatcherAndDemoSecurityHeaders(t *testing.T) {
 		t.Fatalf("unexpected CSP: %q", csp)
 	}
 	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/ui/../../go.mod", nil))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/ui/../../go.mod", nil))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("path traversal = %d, want 404", rr.Code)
 	}

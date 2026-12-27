@@ -14,8 +14,8 @@ window.K = (() => {
   const waiting = new Map();
   let bridgePort = null;
   let bridgeCaps = new Set();
+  let capsExplicit = false;
   const pendingSends = [];
-  let fallbackFlushTimer = null;
 
   function handleRpcMessage(m) {
     if (!m || typeof m !== "object") return;
@@ -30,7 +30,7 @@ window.K = (() => {
       resolve({ status: m.status, body: m.body !== undefined ? m.body : (m.result !== undefined ? m.result : m.error) });
       return;
     }
-    if (m.ok === true) {
+    if (m.ok === true || (m.accepted === true && (m.type === "download.result" || m.type === "copy.result"))) {
       const res = m.result !== undefined ? m.result : (m.body !== undefined ? m.body : m);
       if (res && typeof res === "object" && res.__rpc_error === true) {
         resolve({ status: res.status || 400, body: { code: res.code || "error", message: res.message || "", field: res.field || "" } });
@@ -43,30 +43,20 @@ window.K = (() => {
     resolve({ status: errObj.status || 500, body: errObj });
   }
 
-  function flushPending(usePort) {
-    if (fallbackFlushTimer) {
-      clearTimeout(fallbackFlushTimer);
-      fallbackFlushTimer = null;
-    }
+  function flushPending() {
+    if (!bridgePort) return;
     while (pendingSends.length > 0) {
       const item = pendingSends.shift();
-      if (usePort && bridgePort) {
-        bridgePort.postMessage(item.bridge);
-      } else {
-        window.parent.postMessage(item.fallback, "*");
-      }
+      bridgePort.postMessage(item.bridge);
     }
   }
 
-  function postBridge(bridgeMsg, fallbackMsg) {
+  function postBridge(bridgeMsg) {
     if (bridgePort) {
       bridgePort.postMessage(bridgeMsg);
       return;
     }
-    pendingSends.push({ bridge: bridgeMsg, fallback: fallbackMsg || bridgeMsg });
-    if (!fallbackFlushTimer) {
-      fallbackFlushTimer = setTimeout(() => flushPending(false), 350);
-    }
+    pendingSends.push({ bridge: bridgeMsg });
   }
 
   let lastHeight = 0;
@@ -81,27 +71,31 @@ window.K = (() => {
 
   window.addEventListener("message", (ev) => {
     if (ev.source !== window.parent) return;
-    // Mikan v3 iframe bridge delivers a dedicated MessagePort on init.
-    if (ev.ports && ev.ports.length > 0 && !bridgePort) {
+    // Mikan v3 iframe bridge delivers a dedicated MessagePort on { type: "init" }.
+    if (!bridgePort && ev.ports && ev.ports.length > 0 && ev.data && ev.data.type === "init") {
       bridgePort = ev.ports[0];
-      if (ev.data && Array.isArray(ev.data.caps)) {
+      if (Array.isArray(ev.data.caps)) {
+        capsExplicit = true;
         bridgeCaps = new Set(ev.data.caps);
       }
       bridgePort.onmessage = (pev) => handleRpcMessage(pev.data);
       if (typeof bridgePort.start === "function") bridgePort.start();
-      flushPending(true);
+      flushPending();
       notifyHeight();
       if (typeof ResizeObserver === "function" && document.body) {
         try {
           new ResizeObserver(notifyHeight).observe(document.body);
         } catch {}
       }
+      return;
     }
-    handleRpcMessage(ev.data);
+    if (!bridgePort) {
+      handleRpcMessage(ev.data);
+    }
   });
 
   function hasBridge() { return !!bridgePort; }
-  function hasBridgeCap(cap) { return !!bridgePort && (bridgeCaps.size === 0 || bridgeCaps.has(cap)); }
+  function hasBridgeCap(cap) { return !!bridgePort && (!capsExplicit || bridgeCaps.has(cap)); }
 
   function bridgeDownload(name, text, mime = "application/json") {
     if (!hasBridgeCap("download")) return Promise.resolve(false);
@@ -145,8 +139,7 @@ window.K = (() => {
         const params = { method, path };
         if (body !== undefined) params.body = body;
         const bridgeMsg = { type: "rpc", id, method: "http", params, deadline_ms: deadline };
-        const fallbackMsg = { type: "rpc", id, method: "http", params, deadline_ms: deadline };
-        postBridge(bridgeMsg, fallbackMsg);
+        postBridge(bridgeMsg);
       };
       ask(tries);
     });
@@ -309,7 +302,7 @@ window.K = (() => {
     s = s.replace(/!?\[([^\]]+)\]\(tg:\/\/emoji\?id=([0-9]{5,25})\)/g, (_, label, id) =>
       hold(`<span class="tg-custom-emoji" title="TG Premium эмодзи ${id}">${fillVarsHTML(label, sampleVars)}</span>`));
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|tg:\/\/[^\s)]+)\)/g, (full, label, href) => {
-      if (/^tg:\/\/emoji\b/i.test(href)) return full;
+      if (/^tg:\/\/emoji\b/i.test(href) || href.includes(mark)) return full;
       const safeLabel = formatPlain(label);
       return hold(`<a href="${href}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`);
     });

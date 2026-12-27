@@ -159,8 +159,15 @@ func (u *UTM) loadLocked(ctx context.Context) error {
 	notFound := errors.Is(err, ErrNotFound)
 	st := emptyUTMState()
 	if !notFound && len(raw) > 0 {
-		if err := json.Unmarshal(raw, &st); err != nil {
-			return fmt.Errorf("utm: decode: %w", err)
+		if jErr := json.Unmarshal(raw, &st); jErr != nil {
+			u.log.Error("utm: corrupt KV json, continuing in degraded mode", "err", jErr)
+			u.mu.Lock()
+			if ver > 0 && ver > u.ver {
+				u.ver = ver
+			}
+			u.mu.Unlock()
+			u.loaded.Store(true)
+			return nil
 		}
 		if st.Campaigns == nil {
 			st.Campaigns = map[string]*UTMCampaign{}

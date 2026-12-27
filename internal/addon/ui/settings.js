@@ -373,6 +373,7 @@
         bindSettingsInputs(draftSettings);
         LookTab.bindDraft(latest, draftSettings);
         MenuTab.bindSettings(draftSettings);
+        GrowthTab.syncSettings(draftSettings);
         renderHeader(latest);
       }
       if (MenuTab.dirty()) {

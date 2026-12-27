@@ -241,7 +241,7 @@ func main() {
 		_ = surveys.Load(ctx)
 		nowUnix := time.Now().Unix()
 		for i := int64(1); i <= 24; i++ {
-			surveys.MarkSent(9000+i, nowUnix-3600*i)
+			surveys.MarkSent(9000+i, 6999+i, nowUnix-3600*i)
 		}
 		demoAnswers := []struct {
 			sub   int64

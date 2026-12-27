@@ -62,7 +62,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 	})
 
 	waitReady := func(ctx context.Context) error {
-		for ctx.Err() == nil && (!ex.Auto.Loaded() || !ex.Chats.Loaded() || !ex.UTM.Loaded() || !ex.Referrals.Loaded() || !ex.Surveys.Loaded()) {
+		for ctx.Err() == nil && (!set.Loaded() || !ex.Menu.Loaded() || !ex.Auto.Loaded() || !ex.Chats.Loaded() || !ex.UTM.Loaded() || !ex.Referrals.Loaded() || !ex.Surveys.Loaded()) {
 			sleep(ctx, 250*time.Millisecond)
 		}
 		if ctx.Err() != nil {
@@ -70,10 +70,12 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		}
 		return nil
 	}
+	a.ready = waitReady
 
 	inbox := v3.NewInboxRunner(a.v3, v3.InboxHandlers{
 		OnUIRPC: disp.HandleUIRPC,
 		OnConfigure: func(ctx context.Context, _ json.RawMessage) (bool, []v3.CheckProblem) {
+			a.client.ResetShareURLDenied()
 			a.backend.InvalidateConfig()
 			disp.InvalidateCache()
 			_, _ = a.v3.RefreshChats(ctx)
@@ -96,6 +98,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 			return migrateV2KV(ctx, kv, a.log)
 		},
 		OnGrant: func(ctx context.Context) {
+			a.client.ResetShareURLDenied()
 			a.backend.InvalidateConfig()
 			disp.InvalidateCache()
 			ex.Users.Wake()

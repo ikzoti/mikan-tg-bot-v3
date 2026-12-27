@@ -209,7 +209,7 @@ func (b *Bot) ownTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 			if fresh {
 				subs = byTg[s.tg]
 			} else {
-				subs, err = e.Users.OfTg(ctx, s.tg)
+				subs, err = e.Users.FreshOfTg(ctx, s.tg)
 			}
 			if err != nil || len(subs) > 0 {
 				if err == nil {
@@ -259,6 +259,27 @@ func (b *Bot) autoEvent(ctx context.Context, e events.Event, u db.User) (replace
 	}
 	chats := b.x.e.Chats
 	now := b.d.Now()
+	var (
+		audSubLoaded bool
+		audSub       *plus.Sub
+	)
+	matchesAudience := func(r plus.Rule) bool {
+		if r.Audience == "" {
+			return true
+		}
+		// PaymentPaid events with kind new/renew are paid subscriptions by definition.
+		if trig == "paid" {
+			return r.Audience == "paid"
+		}
+		if !audSubLoaded {
+			audSubLoaded = true
+			audSub = b.lookupSubForRule(ctx, e.TgID, u.ID)
+		}
+		if audSub == nil {
+			return false
+		}
+		return ruleMatchesSub(r, *audSub)
+	}
 	for _, r := range b.x.e.Auto.Get().Rules {
 		switch {
 		case !r.On || r.Trigger != trig:
@@ -268,6 +289,8 @@ func (b *Bot) autoEvent(ctx context.Context, e events.Event, u db.User) (replace
 		case trig == "paid" && r.First && kind != "new":
 			continue
 		case len(r.Tariffs) > 0 && !slices.Contains(r.Tariffs, eventTariff(ctx, b, e, u)):
+			continue
+		case !matchesAudience(r):
 			continue
 		case !e.At.IsZero() && e.At.Unix() < r.Created:
 			continue
@@ -301,6 +324,10 @@ func (b *Bot) scheduleNotConnected(ctx context.Context, tgID int64, u db.User, a
 	now := b.d.Now()
 	tariffLoaded := false
 	tariffName := ""
+	var (
+		audSubLoaded bool
+		audSub       *plus.Sub
+	)
 	for _, r := range rules {
 		if !r.On || r.Trigger != "not_connected" {
 			continue
@@ -314,6 +341,15 @@ func (b *Bot) scheduleNotConnected(ctx context.Context, tgID int64, u db.User, a
 				tariffLoaded = true
 			}
 			if !slices.Contains(r.Tariffs, tariffName) {
+				continue
+			}
+		}
+		if r.Audience != "" {
+			if !audSubLoaded {
+				audSubLoaded = true
+				audSub = b.lookupSubForRule(ctx, tgID, u.ID)
+			}
+			if audSub == nil || !ruleMatchesSub(r, *audSub) {
 				continue
 			}
 		}
@@ -384,7 +420,10 @@ func (b *Bot) sendDue(ctx context.Context, r plus.Rule, it plus.DueItem) {
 			return
 		}
 	}
-	if sub != nil && len(r.Tariffs) > 0 && !slices.Contains(r.Tariffs, sub.TariffName) {
+	if sub != nil && !ruleMatchesSub(r, *sub) {
+		return
+	}
+	if sub == nil && r.Audience != "" {
 		return
 	}
 	if sub != nil {
@@ -664,11 +703,18 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 			exp := s.ExpiresAt.Unix()
 			var (
 				fetched bool
+				sentAny bool
 				fresh   plus.Sub
 			)
 			for _, r := range rules {
-				if r.OnlyNoActive && snapHasActive {
-					continue
+				if r.OnlyNoActive {
+					if r.Trigger == "before_end" {
+						if hasOtherWorkingSub(subs, s.ID) {
+							continue
+						}
+					} else if snapHasActive {
+						continue
+					}
 				}
 				if !endDue(r, s, exp, t) {
 					continue
@@ -704,11 +750,16 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 						}
 						freshSubsLoaded = true
 					}
-					if hasAnyWorkingSub(freshSubs) {
+					if r.Trigger == "before_end" {
+						if hasOtherWorkingSub(freshSubs, fresh.ID) {
+							continue
+						}
+					} else if hasAnyWorkingSub(freshSubs) {
 						continue
 					}
 				}
 				e.Chats.MarkSent(tg, key, exp)
+				sentAny = true
 				pm, ok := prepared[r.ID]
 				if !ok {
 					pm = b.prepareMsg(ctx, r.Message, "r."+r.ID)
@@ -716,6 +767,10 @@ func (b *Bot) endTriggers(ctx context.Context, rules []plus.Rule, now time.Time)
 				}
 				pm.subject = fresh.ID
 				b.queueAdmin(tg, pm, b.msgVars(w, pm.brand, tg, &fresh), true, "notice", nil)
+			}
+			if fetched && !sentAny {
+				// Live panel state diverged from the periodic snapshot: back off until next refresh.
+				b.x.auto.markSubFailed(s.ID, now)
 			}
 		}
 	}
@@ -749,12 +804,14 @@ func (b *Bot) trafficTriggers(ctx context.Context, rules []plus.Rule, now time.T
 			if !hasLim {
 				continue
 			}
-			mark := int64(1)
+			// Negative sentinel (-1) for no-expiry subscriptions so Chats.Forget never mistakes it for a 1970 timestamp.
+			mark := int64(-1)
 			if s.ExpiresAt != nil {
 				mark = s.ExpiresAt.Unix()
 			}
 			var (
 				fetched bool
+				sentAny bool
 				fresh   plus.Sub
 			)
 			for _, r := range rules {
@@ -769,7 +826,7 @@ func (b *Bot) trafficTriggers(ctx context.Context, rules []plus.Rule, now time.T
 					continue
 				}
 				key := r.ID + ":" + strconv.FormatInt(s.ID, 10)
-				if e.Chats.Sent(tg, key) == mark {
+				if prev := e.Chats.Sent(tg, key); (s.ExpiresAt == nil && prev != 0) || (s.ExpiresAt != nil && prev == mark) {
 					continue
 				}
 				if !fetched {
@@ -785,11 +842,11 @@ func (b *Bot) trafficTriggers(ctx context.Context, rules []plus.Rule, now time.T
 				if !fresh.Works() || !freshLim || freshPct < thresh || !ruleMatchesSub(r, fresh) {
 					continue
 				}
-				freshMark := int64(1)
+				freshMark := int64(-1)
 				if fresh.ExpiresAt != nil {
 					freshMark = fresh.ExpiresAt.Unix()
 				}
-				if e.Chats.Sent(tg, key) == freshMark {
+				if prev := e.Chats.Sent(tg, key); (fresh.ExpiresAt == nil && prev != 0) || (fresh.ExpiresAt != nil && prev == freshMark) {
 					continue
 				}
 				if r.OnlyNoActive {
@@ -807,6 +864,7 @@ func (b *Bot) trafficTriggers(ctx context.Context, rules []plus.Rule, now time.T
 					}
 				}
 				e.Chats.MarkSent(tg, key, freshMark)
+				sentAny = true
 				pm, ok := prepared[r.ID]
 				if !ok {
 					pm = b.prepareMsg(ctx, r.Message, "r."+r.ID)
@@ -815,8 +873,40 @@ func (b *Bot) trafficTriggers(ctx context.Context, rules []plus.Rule, now time.T
 				pm.subject = fresh.ID
 				b.queueAdmin(tg, pm, b.msgVars(w, pm.brand, tg, &fresh), true, "notice", nil)
 			}
+			if fetched && !sentAny {
+				b.x.auto.markSubFailed(s.ID, now)
+			}
 		}
 	}
+}
+
+func (b *Bot) lookupSubForRule(ctx context.Context, tgID, userID int64) *plus.Sub {
+	if b.x == nil || b.x.e.Users == nil || userID <= 0 {
+		return nil
+	}
+	if s, err := b.x.e.Users.One(ctx, userID); err == nil {
+		return &s
+	}
+	if tgID > 0 {
+		if byTg, at, err := b.x.e.Users.Snapshot(); err == nil && !at.IsZero() {
+			for i := range byTg[tgID] {
+				if byTg[tgID][i].ID == userID {
+					cp := byTg[tgID][i]
+					return &cp
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func hasOtherWorkingSub(subs []plus.Sub, excludeID int64) bool {
+	for _, s := range subs {
+		if s.ID != excludeID && s.Works() {
+			return true
+		}
+	}
+	return false
 }
 
 func ruleMatchesSub(r plus.Rule, s plus.Sub) bool {

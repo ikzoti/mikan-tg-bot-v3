@@ -421,7 +421,7 @@ window.GrowthTab = (() => {
       pill.className = "pill good";
       pill.textContent = isBal ? "Включена · Баланс" : "Включена · Дни";
       const invReward = isBal
-        ? (ref.balance_kind === "percent" ? `${ref.balance_percent || 15}% от оплаты` : fmtRub(ref.balance_rub ?? 50))
+        ? (ref.balance_kind === "percent" ? `${ref.balance_percent ?? 0}% от оплаты` : fmtRub(ref.balance_rub ?? 50))
         : `+${ref.reward_days ?? 7} дн.`;
       const frReward = isBal
         ? (ref.friend_balance_rub > 0 ? ` · другу ${fmtRub(ref.friend_balance_rub)}` : "")
@@ -495,7 +495,7 @@ window.GrowthTab = (() => {
     });
   }
 
-  function renderSurvey() {
+  function renderSurvey(forceEditor = false) {
     const sv = ensureSurvey();
     if (!sv) return;
     const sum = (view && view.survey_summary) || { sent: 0, answered: 0, options: [], recent: [] };
@@ -505,7 +505,9 @@ window.GrowthTab = (() => {
     pill.textContent = sv.enabled ? `Включён · +${sv.delay_hours || 48} ч` : "Выключен";
 
     $("survey-enabled").checked = !!sv.enabled;
-    $("survey-delay").value = String(sv.delay_hours || 48);
+    if (document.activeElement !== $("survey-delay")) {
+      $("survey-delay").value = String(sv.delay_hours || 48);
+    }
     $("survey-alert").checked = !!sv.alert_admin;
     if (document.activeElement !== $("survey-question")) {
       $("survey-question").value = sv.question || "";
@@ -568,9 +570,12 @@ window.GrowthTab = (() => {
     }
 
     const optBox = $("survey-options");
-    optBox.replaceChildren();
     const opts = sv.options || [];
     $("survey-opt-add").disabled = opts.length >= 6;
+    if (!forceEditor && optBox.childElementCount > 0 && optBox.contains(document.activeElement)) {
+      return;
+    }
+    optBox.replaceChildren();
     opts.forEach((o, idx) => {
       const lblIn = el("input", { type: "text", maxlength: "48", value: o.label || "", placeholder: "Текст кнопки (до 48 симв.)" });
       lblIn.oninput = () => {
@@ -595,7 +600,7 @@ window.GrowthTab = (() => {
         onclick: () => {
           opts.splice(idx, 1);
           onSettingsDirty();
-          renderSurvey();
+          renderSurvey(true);
           if (previewMode === "survey" && isVisible()) syncSurveyPreview();
         },
       }) : null;

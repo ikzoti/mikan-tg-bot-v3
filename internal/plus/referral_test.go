@@ -102,7 +102,8 @@ func TestReferralsLedgerAntifraudAndIdempotency(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	sum := reloaded.Summary()
-	if sum.Inviters != 1 || sum.Invited != 1 || sum.Paid != 2 || sum.EarnedDays != 21 {
-		t.Fatalf("unexpected reloaded summary: %+v", sum)
+	prof := reloaded.Profile(100)
+	if sum.Inviters != 1 || sum.Invited != 1 || sum.Paid != 1 || prof.Rewards != 2 || sum.EarnedDays != 21 {
+		t.Fatalf("unexpected reloaded summary=%+v prof=%+v", sum, prof)
 	}
 }

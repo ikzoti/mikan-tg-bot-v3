@@ -474,7 +474,7 @@ func downloadURL(ctx context.Context, hc *http.Client, rawURL string, maxBytes i
 	if err != nil {
 		return nil, "", "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, "", "", fmt.Errorf("http %d", resp.StatusCode)
@@ -563,19 +563,71 @@ func mustParsePrefixes(cidrs ...string) []netip.Prefix {
 	return out
 }
 
+func validateSafeMediaURL(u *url.URL) error {
+	if u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return errors.New("unsafe media url")
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return errors.New("non-443 media port blocked")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errors.New("localhost media host blocked")
+	}
+	if ip := net.ParseIP(host); ip != nil && !isPublicIP(ip) {
+		return errors.New("non-public media host blocked")
+	}
+	return nil
+}
+
 func newSafeMediaClient() *http.Client {
 	// Inside a Mikan v3 container, DNS and direct internet are disabled; HTTPS_PROXY
 	// points to Mikan's egress proxy which enforces the approved host allowlist, port 443,
-	// and private-IP blocking. Use http.ProxyFromEnvironment when configured.
+	// and private-IP blocking. Parse HTTPS_PROXY explicitly (never http.ProxyFromEnvironment,
+	// which bypasses the proxy for localhost, 127.0.0.0/8, [::1], and NO_PROXY) and fail closed.
 	var tr *http.Transport
-	if os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" {
-		tr = &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			TLSHandshakeTimeout:   8 * time.Second,
-			ResponseHeaderTimeout: 12 * time.Second,
-			IdleConnTimeout:       30 * time.Second,
-			MaxIdleConns:          4,
-			ForceAttemptHTTP2:     true,
+	proxyRaw := strings.TrimSpace(os.Getenv("HTTPS_PROXY"))
+	if proxyRaw == "" {
+		proxyRaw = strings.TrimSpace(os.Getenv("https_proxy"))
+	}
+	if proxyRaw != "" {
+		proxyURL, err := url.Parse(proxyRaw)
+		if err != nil || proxyURL.Host == "" || (proxyURL.Scheme != "http" && proxyURL.Scheme != "https" && proxyURL.Scheme != "socks5" && proxyURL.Scheme != "socks5h") {
+			tr = &http.Transport{
+				DialContext: func(context.Context, string, string) (net.Conn, error) {
+					return nil, errors.New("invalid HTTPS_PROXY configuration")
+				},
+			}
+		} else {
+			proxyHost := proxyURL.Host
+			if _, _, splitErr := net.SplitHostPort(proxyHost); splitErr != nil {
+				switch proxyURL.Scheme {
+				case "https":
+					proxyHost = net.JoinHostPort(proxyURL.Hostname(), "443")
+				default:
+					proxyHost = net.JoinHostPort(proxyURL.Hostname(), "80")
+				}
+			}
+			dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
+			tr = &http.Transport{
+				Proxy: func(req *http.Request) (*url.URL, error) {
+					if err := validateSafeMediaURL(req.URL); err != nil {
+						return nil, err
+					}
+					return proxyURL, nil
+				},
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if !strings.EqualFold(addr, proxyHost) {
+						return nil, errors.New("direct dial blocked while HTTPS_PROXY is configured")
+					}
+					return dialer.DialContext(ctx, network, addr)
+				},
+				TLSHandshakeTimeout:   8 * time.Second,
+				ResponseHeaderTimeout: 12 * time.Second,
+				IdleConnTimeout:       30 * time.Second,
+				MaxIdleConns:          4,
+				ForceAttemptHTTP2:     true,
+			}
 		}
 	} else {
 		dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}
@@ -632,13 +684,7 @@ func newSafeMediaClient() *http.Client {
 			if len(via) >= maxMediaRedirects {
 				return errors.New("too many redirects")
 			}
-			if req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil {
-				return errors.New("unsafe redirect scheme")
-			}
-			if p := req.URL.Port(); p != "" && p != "443" {
-				return errors.New("unsafe redirect port")
-			}
-			return nil
+			return validateSafeMediaURL(req.URL)
 		},
 	}
 }

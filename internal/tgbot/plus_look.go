@@ -341,11 +341,6 @@ func payProviderKey(cmd, arg string) string {
 	return ""
 }
 
-func (lc *lookCtx) key(btn map[string]any) string {
-	k, _ := lc.keys(btn)
-	return k
-}
-
 func (lc *lookCtx) keys(btn map[string]any) (string, string) {
 	text, _ := btn["text"].(string)
 	w := lc.w

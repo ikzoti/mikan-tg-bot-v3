@@ -173,6 +173,7 @@ func (b *V3Backend) Invalidate(_ context.Context, _ int64) {
 	b.mu.Lock()
 	b.cfgAt = time.Time{}
 	b.shopAt = time.Time{}
+	b.offers = map[string]offerRef{}
 	b.mu.Unlock()
 }
 
@@ -183,6 +184,7 @@ func (b *V3Backend) InvalidateConfig() {
 	b.svcAt = time.Time{}
 	b.tarAt = time.Time{}
 	b.shopAt = time.Time{}
+	b.offers = map[string]offerRef{}
 	b.mu.Unlock()
 }
 
@@ -841,11 +843,16 @@ func (b *V3Backend) Unlink(ctx context.Context, userID int64) error {
 	return err
 }
 
+func (b *V3Backend) optWithInteraction(ctx context.Context, userID int64) v3.RequestOptions {
+	_, itx, _ := b.accountForCtxOrUser(ctx, userID)
+	return v3.RequestOptions{Interaction: itx}
+}
+
 func (b *V3Backend) User(ctx context.Context, id int64) (db.User, error) {
 	var card v3SubCard
 	err := b.client.DoJSON(ctx, http.MethodGet,
 		"/api/v1/users/"+strconv.FormatInt(id, 10),
-		nil, &card, v3.RequestOptions{},
+		nil, &card, b.optWithInteraction(ctx, id),
 	)
 	if err != nil {
 		if v3.IsHTTPStatus(err, http.StatusNotFound) {
@@ -867,7 +874,7 @@ func (b *V3Backend) GrantsLeft(ctx context.Context, userID int64, _ time.Time) (
 	var raw json.RawMessage
 	err := b.client.DoJSON(ctx, http.MethodGet,
 		"/api/v1/users/"+strconv.FormatInt(userID, 10)+"/grants-left",
-		nil, &raw, v3.RequestOptions{},
+		nil, &raw, b.optWithInteraction(ctx, userID),
 	)
 	if err != nil {
 		if v3.IsHTTPStatus(err, http.StatusNotFound) || v3.IsHTTPStatus(err, http.StatusForbidden) {
@@ -908,7 +915,7 @@ func (b *V3Backend) Pools(ctx context.Context, userID int64, _ time.Time) ([]Poo
 	var raw json.RawMessage
 	err := b.client.DoJSON(ctx, http.MethodGet,
 		"/api/v1/users/"+strconv.FormatInt(userID, 10)+"/pools",
-		nil, &raw, v3.RequestOptions{},
+		nil, &raw, b.optWithInteraction(ctx, userID),
 	)
 	if err != nil {
 		if v3.IsHTTPStatus(err, http.StatusNotFound) || v3.IsHTTPStatus(err, http.StatusForbidden) {
@@ -968,7 +975,7 @@ func (b *V3Backend) boundDevices(ctx context.Context, userID int64) ([]db.BoundD
 	var raw json.RawMessage
 	err := b.client.DoJSON(ctx, http.MethodGet,
 		"/api/v1/users/"+strconv.FormatInt(userID, 10)+"/bound-devices",
-		nil, &raw, v3.RequestOptions{},
+		nil, &raw, b.optWithInteraction(ctx, userID),
 	)
 	if err != nil {
 		if v3.IsHTTPStatus(err, http.StatusNotFound) || v3.IsHTTPStatus(err, http.StatusForbidden) {
@@ -1071,7 +1078,7 @@ func (b *V3Backend) UnbindState(ctx context.Context, userID int64) (domain.Unbin
 	}
 	err := b.client.DoJSON(ctx, http.MethodGet,
 		"/api/v1/users/"+strconv.FormatInt(userID, 10)+"/unbind-state",
-		nil, &res, v3.RequestOptions{},
+		nil, &res, b.optWithInteraction(ctx, userID),
 	)
 	if err != nil {
 		return domain.UnbindState{}, err
@@ -1141,7 +1148,7 @@ func (b *V3Backend) ReissueState(ctx context.Context, userID int64) (domain.Reis
 	}
 	err := b.client.DoJSON(ctx, http.MethodGet,
 		"/api/v1/users/"+strconv.FormatInt(userID, 10)+"/reissue-state",
-		nil, &res, v3.RequestOptions{},
+		nil, &res, b.optWithInteraction(ctx, userID),
 	)
 	if err != nil {
 		return domain.ReissueState{}, err
@@ -1294,6 +1301,7 @@ func (s *v3Shop) loadShop(ctx context.Context) (billing.Config, billing.Availabl
 	b.mu.Lock()
 	if !b.shopAt.IsZero() && time.Since(b.shopAt) < v3ShopCacheTTL {
 		cfg, av := b.shopCfg, b.shopAv
+		av.Addons = slices.Clone(av.Addons)
 		b.mu.Unlock()
 		return cfg, av
 	}
@@ -1423,7 +1431,9 @@ func (s *v3Shop) loadShop(ctx context.Context) (billing.Config, billing.Availabl
 	b.shopAdd = addTitles
 	b.shopAt = time.Now()
 	b.mu.Unlock()
-	return cfg, av
+	outAv := av
+	outAv.Addons = slices.Clone(av.Addons)
+	return cfg, outAv
 }
 
 func (s *v3Shop) Config(ctx context.Context) billing.Config {
@@ -2032,17 +2042,10 @@ func (s *v3Shop) createInvoice(ctx context.Context, tgID int64, body map[string]
 
 func (s *v3Shop) lookupTariffOffer(b *V3Backend, kind string, tariffID int64, termDays *int64) (offerRef, bool) {
 	if termDays != nil {
-		if ref, ok := b.lookupOffer(fmt.Sprintf("tariff:%s:%d:%d", kind, tariffID, *termDays)); ok {
-			return ref, true
-		}
-		if ref, ok := b.lookupOffer(fmt.Sprintf("tariff:%d:%d", tariffID, *termDays)); ok {
-			return ref, true
-		}
+		// Never fall through from a specific termDays to the tariff's first term or another kind.
+		return b.lookupOffer(fmt.Sprintf("tariff:%s:%d:%d", kind, tariffID, *termDays))
 	}
-	if ref, ok := b.lookupOffer(fmt.Sprintf("tariff:%s:%d", kind, tariffID)); ok {
-		return ref, true
-	}
-	return b.lookupOffer(fmt.Sprintf("tariff:%d", tariffID))
+	return b.lookupOffer(fmt.Sprintf("tariff:%s:%d", kind, tariffID))
 }
 
 func (s *v3Shop) Invoice(ctx context.Context, req billing.InvoiceRequest) (db.Payment, error) {
@@ -2055,6 +2058,9 @@ func (s *v3Shop) Invoice(ctx context.Context, req billing.InvoiceRequest) (db.Pa
 	if !ok {
 		_, _, _ = s.OffersFor(WithTgID(ctx, req.TgID), kind, req.UserID)
 		ref, ok = s.lookupTariffOffer(b, kind, req.TariffID, req.TermDays)
+	}
+	if req.TermDays != nil && (!ok || ref.offerID == "") {
+		return db.Payment{}, billing.ErrNotForSale
 	}
 	body := map[string]any{"kind": kind}
 	if req.UserID > 0 {

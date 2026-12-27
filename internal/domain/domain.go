@@ -129,8 +129,6 @@ func (r ReissueRules) Validate() error {
 	return nil
 }
 
-func (r ReissueRules) window() time.Duration { return time.Duration(r.Days) * 24 * time.Hour }
-
 // ReissueState is what the subscriber may do now under the rules.
 type ReissueState struct {
 	Rules ReissueRules
@@ -197,8 +195,6 @@ func (r UnbindRules) Validate() error {
 	}
 	return nil
 }
-
-func (r UnbindRules) window() time.Duration { return time.Duration(r.Days) * 24 * time.Hour }
 
 // UnbindState is what the subscriber may do now under the rules.
 type UnbindState struct {

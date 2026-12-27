@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/big"
 	"regexp"
@@ -18,7 +17,10 @@ import (
 	"unicode/utf8"
 )
 
-const referralsKey = "referrals"
+const (
+	referralsKey     = "referrals"
+	maxReferralBytes = 60 << 10 // stay comfortably under Mikan v3's 64 KiB KV value cap
+)
 
 var (
 	botUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9_]{3,32}$`)
@@ -30,15 +32,15 @@ type ReferralConfig struct {
 	Enabled           bool             `json:"enabled"`
 	BotUsername       string           `json:"bot_username,omitempty"`
 	RewardMode        string           `json:"reward_mode,omitempty"`         // "days" (default) | "balance"
-	RewardDays        int64            `json:"reward_days,omitempty"`         // default 7
+	RewardDays        int64            `json:"reward_days"`                   // default 7
 	TermDays          map[string]int64 `json:"term_days,omitempty"`           // e.g. {"30":7,"90":14,"180":21,"365":30}
 	FriendBonusDays   int64            `json:"friend_bonus_days,omitempty"`   // optional bonus days to friend on first payment
 	BalanceKind       string           `json:"balance_kind,omitempty"`        // "fixed" (default) | "percent"
-	BalanceRub        int64            `json:"balance_rub,omitempty"`         // whole RUB (fixed reward or fallback for Stars)
+	BalanceRub        int64            `json:"balance_rub"`                   // whole RUB (fixed reward or fallback for Stars)
 	BalancePercent    int64            `json:"balance_percent,omitempty"`     // 1..100 (% of friend's RUB payment)
 	FriendBalanceRub  int64            `json:"friend_balance_rub,omitempty"`  // optional fixed RUB bonus to friend on first payment
 	OnRenew           bool             `json:"on_renew,omitempty"`            // false = first paid sub only; true = also renewals
-	MinAmountRub      int64            `json:"min_amount_rub,omitempty"`      // minimum payment in RUB (0 = any > 1 RUB)
+	MinAmountRub      int64            `json:"min_amount_rub"`                // minimum payment in RUB (0 = any > 1 RUB)
 	MinAmountStars    int64            `json:"min_amount_stars,omitempty"`    // minimum payment in Stars
 	Tariffs           []string         `json:"tariffs,omitempty"`             // empty = any paid tariff
 	MaxRewards        int64            `json:"max_rewards,omitempty"`         // max rewarded referrals per inviter (0 = unlimited)
@@ -47,10 +49,10 @@ type ReferralConfig struct {
 	InviterNotifyText string           `json:"inviter_notify_text,omitempty"` // custom notification sent to inviter
 	FriendNotifyText  string           `json:"friend_notify_text,omitempty"`  // custom notification sent to friend on friend bonus
 	GoalEnabled       bool             `json:"goal_enabled,omitempty"`        // enable milestone bonus goal for N paid friends
-	GoalTarget        int64            `json:"goal_target,omitempty"`         // number of paid friends per milestone (1..100, default 3)
+	GoalTarget        int64            `json:"goal_target"`                   // number of paid friends per milestone (1..100, default 3)
 	GoalRepeatable    bool             `json:"goal_repeatable,omitempty"`     // true = every N friends; false = one-time milestone
-	GoalRewardDays    int64            `json:"goal_reward_days,omitempty"`    // extra bonus days on milestone ("days" mode)
-	GoalRewardRub     int64            `json:"goal_reward_rub,omitempty"`     // extra bonus RUB on milestone ("balance" mode)
+	GoalRewardDays    int64            `json:"goal_reward_days"`              // extra bonus days on milestone ("days" mode)
+	GoalRewardRub     int64            `json:"goal_reward_rub"`               // extra bonus RUB on milestone ("balance" mode)
 	GoalNotifyText    string           `json:"goal_notify_text,omitempty"`    // custom congratulation sent on milestone completion
 }
 
@@ -154,6 +156,9 @@ func (c *ReferralConfig) Valid() error {
 	if c.BalancePercent < 0 || c.BalancePercent > 100 {
 		return &FieldError{"referral.balance_percent", "процент на баланс — от 0 до 100%"}
 	}
+	if c.Enabled && c.EffectiveMode() == "balance" && c.BalanceKind == "percent" && c.BalancePercent <= 0 {
+		return &FieldError{"referral.balance_percent", "укажите процент на баланс от 1 до 100%"}
+	}
 	if c.FriendBalanceRub < 0 || c.FriendBalanceRub > 100000 {
 		return &FieldError{"referral.friend_balance_rub", "бонус другу на баланс — от 0 до 100 000 ₽"}
 	}
@@ -241,7 +246,8 @@ type RefProfile struct {
 	Code        string `json:"code"`
 	Account     string `json:"account,omitempty"`
 	Invited     int64  `json:"invited,omitempty"`
-	Paid        int64  `json:"paid,omitempty"`
+	Paid        int64  `json:"paid,omitempty"`    // unique referred friends who paid at least once
+	Rewards     int64  `json:"rewards,omitempty"` // total rewarded payments (including renewals when OnRenew)
 	EarnedDays  int64  `json:"earned_days,omitempty"`
 	EarnedMinor int64  `json:"earned_minor,omitempty"`
 	GoalClaims  int64  `json:"goal_claims,omitempty"`
@@ -277,11 +283,13 @@ type Referrals struct {
 	now    func() time.Time
 	loaded atomic.Bool
 
+	writeMu  sync.Mutex
 	mu       sync.Mutex
 	st       referralState
 	byCode   map[string]int64
 	inFlight map[string]bool
 	ver      int64
+	gen      uint64
 	dirty    bool
 }
 
@@ -299,6 +307,7 @@ func NewReferrals(kv *KV, log *slog.Logger, now func() time.Time) *Referrals {
 		st:       emptyReferralState(),
 		byCode:   map[string]int64{},
 		inFlight: map[string]bool{},
+		ver:      -1,
 	}
 }
 
@@ -313,18 +322,32 @@ func emptyReferralState() referralState {
 func (r *Referrals) Loaded() bool { return r.loaded.Load() }
 
 func (r *Referrals) Load(ctx context.Context) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	return r.loadLocked(ctx)
+}
+
+func (r *Referrals) loadLocked(ctx context.Context) error {
 	if r.kv == nil {
 		r.loaded.Store(true)
 		return nil
 	}
 	raw, ver, err := r.kv.Get(ctx, referralsKey)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	notFound := errors.Is(err, ErrNotFound)
+	if err != nil && !notFound {
 		return err
 	}
 	st := emptyReferralState()
-	if err == nil && len(raw) > 0 {
-		if err := json.Unmarshal(raw, &st); err != nil {
-			return fmt.Errorf("referrals: decode: %w", err)
+	if !notFound && len(raw) > 0 {
+		if jErr := json.Unmarshal(raw, &st); jErr != nil {
+			r.log.Error("referrals: corrupt KV json, continuing in degraded mode", "err", jErr)
+			r.mu.Lock()
+			if ver > 0 && ver > r.ver {
+				r.ver = ver
+			}
+			r.mu.Unlock()
+			r.loaded.Store(true)
+			return nil
 		}
 		if st.Profiles == nil {
 			st.Profiles = map[int64]*RefProfile{}
@@ -339,7 +362,11 @@ func (r *Referrals) Load(ctx context.Context) error {
 	r.mu.Lock()
 	mergeReferrals(&r.st, &st)
 	r.rebuildCodesLocked()
-	r.ver = ver
+	if notFound {
+		r.ver = -1
+	} else if ver > 0 && ver > r.ver {
+		r.ver = ver
+	}
 	r.mu.Unlock()
 	r.loaded.Store(true)
 	return nil
@@ -364,6 +391,7 @@ func mergeReferrals(dst, remote *referralState) {
 		}
 		cur.Invited = max(cur.Invited, rp.Invited)
 		cur.Paid = max(cur.Paid, rp.Paid)
+		cur.Rewards = max(cur.Rewards, rp.Rewards)
 		cur.EarnedDays = max(cur.EarnedDays, rp.EarnedDays)
 		cur.EarnedMinor = max(cur.EarnedMinor, rp.EarnedMinor)
 		cur.GoalClaims = max(cur.GoalClaims, rp.GoalClaims)
@@ -428,42 +456,215 @@ func (r *Referrals) Run(ctx context.Context) {
 	}
 }
 
+func pruneReferralsToFit(st *referralState, now time.Time, limit int) ([]byte, bool, error) {
+	cutoff := now.Add(-180 * 24 * time.Hour).Unix()
+	for k, ts := range st.RewardedTx {
+		if ts > 0 && ts < cutoff {
+			delete(st.RewardedTx, k)
+		}
+	}
+	raw, err := json.Marshal(st)
+	if err != nil || len(raw) <= limit {
+		return raw, false, err
+	}
+	evictedProfiles := false
+
+	// Stage 1: evict zero-activity profiles (users who opened the screen without inviting anyone).
+	if len(st.Profiles) > 0 {
+		var idle []int64
+		for tg, p := range st.Profiles {
+			if p == nil || (p.Invited == 0 && p.Paid == 0 && p.Rewards == 0 && p.EarnedDays == 0 && p.EarnedMinor == 0 && p.GoalClaims == 0) {
+				idle = append(idle, tg)
+			}
+		}
+		slices.Sort(idle)
+		for idx := 0; len(raw) > limit && idx < len(idle); {
+			excess := len(raw) - limit
+			saved := 0
+			for idx < len(idle) && (saved == 0 || saved < excess) {
+				delete(st.Profiles, idle[idx])
+				evictedProfiles = true
+				saved += 48
+				idx++
+			}
+			raw, err = json.Marshal(st)
+			if err != nil {
+				return nil, evictedProfiles, err
+			}
+		}
+	}
+
+	// Stage 2: evict oldest RewardedTx entries if still over limit.
+	if len(raw) > limit && len(st.RewardedTx) > 0 {
+		type txItem struct {
+			k  string
+			ts int64
+		}
+		txs := make([]txItem, 0, len(st.RewardedTx))
+		for k, ts := range st.RewardedTx {
+			txs = append(txs, txItem{k: k, ts: ts})
+		}
+		slices.SortFunc(txs, func(a, b txItem) int {
+			if a.ts != b.ts {
+				if a.ts < b.ts {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.k, b.k)
+		})
+		for idx := 0; len(raw) > limit && idx < len(txs); {
+			excess := len(raw) - limit
+			saved := 0
+			for idx < len(txs) && (saved == 0 || saved < excess) {
+				delete(st.RewardedTx, txs[idx].k)
+				saved += 28
+				idx++
+			}
+			raw, err = json.Marshal(st)
+			if err != nil {
+				return nil, evictedProfiles, err
+			}
+		}
+	}
+
+	// Stage 3: evict oldest unrewarded InvitedBy entries as last resort.
+	if len(raw) > limit && len(st.InvitedBy) > 0 {
+		type attrItem struct {
+			tg int64
+			at int64
+		}
+		var unrew []attrItem
+		for tg, a := range st.InvitedBy {
+			if a == nil || a.Rewarded == 0 {
+				var at int64
+				if a != nil {
+					at = a.At
+				}
+				unrew = append(unrew, attrItem{tg: tg, at: at})
+			}
+		}
+		slices.SortFunc(unrew, func(a, b attrItem) int {
+			if a.at != b.at {
+				if a.at < b.at {
+					return -1
+				}
+				return 1
+			}
+			if a.tg < b.tg {
+				return -1
+			}
+			return 1
+		})
+		for idx := 0; len(raw) > limit && idx < len(unrew); {
+			excess := len(raw) - limit
+			saved := 0
+			for idx < len(unrew) && (saved == 0 || saved < excess) {
+				delete(st.InvitedBy, unrew[idx].tg)
+				saved += 36
+				idx++
+			}
+			raw, err = json.Marshal(st)
+			if err != nil {
+				return nil, evictedProfiles, err
+			}
+		}
+	}
+	return raw, evictedProfiles, nil
+}
+
 func (r *Referrals) Flush(ctx context.Context) error {
 	if r.kv == nil {
 		return nil
 	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	if !r.loaded.Load() {
+		if err := r.loadLocked(ctx); err != nil {
+			return err
+		}
+	}
+	prunedRetry := false
 	for range 3 {
 		r.mu.Lock()
 		if !r.dirty {
 			r.mu.Unlock()
 			return nil
 		}
-		// Prune idempotency keys older than 180 days to keep KV compact.
-		cutoff := r.now().Add(-180 * 24 * time.Hour).Unix()
-		for k, ts := range r.st.RewardedTx {
-			if ts > 0 && ts < cutoff {
-				delete(r.st.RewardedTx, k)
-			}
+		body, evicted, err := pruneReferralsToFit(&r.st, r.now(), maxReferralBytes)
+		if evicted {
+			r.rebuildCodesLocked()
 		}
-		body, err := json.Marshal(r.st)
 		ver := r.ver
+		gen := r.gen
 		r.mu.Unlock()
 		if err != nil {
 			return err
 		}
+		if ver == 0 {
+			ver = -1
+		}
 		newVer, err := r.kv.Put(ctx, referralsKey, body, ver, 0)
 		if errors.Is(err, ErrConflict) {
-			if loadErr := r.Load(ctx); loadErr != nil {
+			if loadErr := r.loadLocked(ctx); loadErr != nil {
 				return loadErr
 			}
 			continue
+		}
+		if isPermanentKVError(err) {
+			if !prunedRetry && strings.Contains(err.Error(), "HTTP 413") && len(body) > 4<<10 {
+				prunedRetry = true
+				r.mu.Lock()
+				body2, evicted2, pErr := pruneReferralsToFit(&r.st, r.now(), len(body)/2)
+				if evicted2 {
+					r.rebuildCodesLocked()
+				}
+				ver2 := r.ver
+				gen2 := r.gen
+				r.mu.Unlock()
+				if pErr == nil && len(body2) < len(body) {
+					if ver2 == 0 {
+						ver2 = -1
+					}
+					newVer2, err2 := r.kv.Put(ctx, referralsKey, body2, ver2, 0)
+					if err2 == nil {
+						r.mu.Lock()
+						if newVer2 > r.ver {
+							r.ver = newVer2
+						}
+						if r.gen == gen2 {
+							r.dirty = false
+						}
+						r.mu.Unlock()
+						return nil
+					}
+					if errors.Is(err2, ErrConflict) {
+						if loadErr := r.loadLocked(ctx); loadErr != nil {
+							return loadErr
+						}
+						continue
+					}
+					err = err2
+				}
+			}
+			if isPermanentKVError(err) {
+				r.mu.Lock()
+				r.dirty = false
+				r.mu.Unlock()
+				r.log.Error("referrals: permanent KV write error, pausing flush until next change", "bytes", len(body), "err", err)
+			}
+			return err
 		}
 		if err != nil {
 			return err
 		}
 		r.mu.Lock()
-		r.ver = newVer
-		r.dirty = false
+		if newVer > r.ver {
+			r.ver = newVer
+		}
+		if r.gen == gen {
+			r.dirty = false
+		}
 		r.mu.Unlock()
 		return nil
 	}
@@ -505,6 +706,7 @@ func (r *Referrals) CodeFor(tgID int64, account string) string {
 				p.Code = cand
 				r.byCode[cand] = tgID
 				r.dirty = true
+				r.gen++
 				break
 			}
 		}
@@ -512,6 +714,7 @@ func (r *Referrals) CodeFor(tgID int64, account string) string {
 	if account != "" && p.Account != account {
 		p.Account = account
 		r.dirty = true
+		r.gen++
 	}
 	return p.Code
 }
@@ -530,6 +733,7 @@ func (r *Referrals) RecordAccount(tgID int64, account string) {
 	if p.Account != account {
 		p.Account = account
 		r.dirty = true
+		r.gen++
 	}
 }
 
@@ -545,7 +749,8 @@ func (r *Referrals) ResolveCode(code string) (int64, bool) {
 	return tg, ok && tg > 0
 }
 
-// Bind records inviterTgID for invitedTgID once; returns false on self-referral or already-bound user.
+// Bind records inviterTgID for invitedTgID once; returns false on self-referral,
+// mutual/cyclic referral chains (A <-> B or N-rings), or already-bound users.
 func (r *Referrals) Bind(invitedTgID, inviterTgID, now int64) bool {
 	if invitedTgID <= 0 || inviterTgID <= 0 || invitedTgID == inviterTgID {
 		return false
@@ -554,6 +759,22 @@ func (r *Referrals) Bind(invitedTgID, inviterTgID, now int64) bool {
 	defer r.mu.Unlock()
 	if _, exists := r.st.InvitedBy[invitedTgID]; exists {
 		return false
+	}
+	// Reject accounts that have already invited someone else (prevents mutual A <-> B farming).
+	if ep := r.st.Profiles[invitedTgID]; ep != nil && ep.Invited > 0 {
+		return false
+	}
+	// Walk ancestor chain from inviterTgID to reject any cycle (A -> ... -> invitedTgID).
+	cur := inviterTgID
+	for range 64 {
+		a := r.st.InvitedBy[cur]
+		if a == nil || a.InviterTgID <= 0 {
+			break
+		}
+		if a.InviterTgID == invitedTgID {
+			return false
+		}
+		cur = a.InviterTgID
 	}
 	r.st.InvitedBy[invitedTgID] = &RefAttribution{
 		InviterTgID: inviterTgID,
@@ -566,6 +787,7 @@ func (r *Referrals) Bind(invitedTgID, inviterTgID, now int64) bool {
 	}
 	p.Invited++
 	r.dirty = true
+	r.gen++
 	return true
 }
 
@@ -610,7 +832,7 @@ func (r *Referrals) ClaimReward(paymentKey string, invitedTgID, maxRewards int64
 		return 0, false, false
 	}
 	if maxRewards > 0 {
-		if p := r.st.Profiles[attr.InviterTgID]; p != nil && p.Paid >= maxRewards {
+		if p := r.st.Profiles[attr.InviterTgID]; p != nil && max(p.Rewards, p.Paid) >= maxRewards {
 			return 0, false, false
 		}
 	}
@@ -626,12 +848,16 @@ func (r *Referrals) ReleaseClaim(paymentKey string) {
 }
 
 // CommitReward marks paymentKey as permanently rewarded and updates counters.
+// p.Paid counts unique referred friends who paid at least once (so OnRenew renewals
+// never inflate milestone goals), while p.Rewards counts total rewarded payments.
 func (r *Referrals) CommitReward(paymentKey string, invitedTgID, inviterTgID, days, minor, now int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.inFlight, paymentKey)
 	r.st.RewardedTx[paymentKey] = now
+	firstForFriend := true
 	if attr := r.st.InvitedBy[invitedTgID]; attr != nil {
+		firstForFriend = attr.Rewarded == 0
 		attr.Rewarded++
 	}
 	p := r.st.Profiles[inviterTgID]
@@ -639,10 +865,15 @@ func (r *Referrals) CommitReward(paymentKey string, invitedTgID, inviterTgID, da
 		p = &RefProfile{}
 		r.st.Profiles[inviterTgID] = p
 	}
-	p.Paid++
+	prevPaid := p.Paid
+	if firstForFriend {
+		p.Paid++
+	}
+	p.Rewards = max(p.Rewards, prevPaid) + 1
 	p.EarnedDays += max(int64(0), days)
 	p.EarnedMinor += max(int64(0), minor)
 	r.dirty = true
+	r.gen++
 }
 
 // ClaimGoal atomically reserves goalKey so concurrent events cannot double-grant a milestone bonus.
@@ -685,6 +916,7 @@ func (r *Referrals) CommitGoal(goalKey string, inviterTgID, step, days, minor, n
 	p.EarnedDays += max(int64(0), days)
 	p.EarnedMinor += max(int64(0), minor)
 	r.dirty = true
+	r.gen++
 }
 
 // Summary aggregates overall referral performance for the admin UI.

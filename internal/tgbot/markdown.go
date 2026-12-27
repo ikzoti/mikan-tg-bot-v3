@@ -347,7 +347,7 @@ func closer(s string, from int, d delim) (int, bool) {
 			continue
 		}
 		n := runLen(s, j, c)
-		if j > from && n >= len(d.s) && !(len(d.s) == 1 && n == 2) && canClose(s, j, j+len(d.s), c) {
+		if j > from && n >= len(d.s) && (len(d.s) != 1 || n != 2) && canClose(s, j, j+len(d.s), c) {
 			return j, true
 		}
 		j += n

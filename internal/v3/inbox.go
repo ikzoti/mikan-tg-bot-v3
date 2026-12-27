@@ -3,6 +3,7 @@ package v3
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"time"
 )
+
+const maxEventItemRetries = 5
 
 // InboxHandlers wires callbacks for the three v3 inbox lanes:
 // interactive (ui.rpc), control (configure, check, lifecycle.migrate, grant.changed, stop),
@@ -33,6 +36,9 @@ type InboxRunner struct {
 	c   *Client
 	h   InboxHandlers
 	log *slog.Logger
+
+	evLastFailID int64
+	evFailCount  int
 }
 
 // NewInboxRunner creates an InboxRunner attached to client c.
@@ -91,14 +97,23 @@ func (r *InboxRunner) pollLoop(ctx context.Context, lanes []string, maxItems int
 			backoff = min(2*backoff, 30*time.Second)
 			continue
 		}
-		backoff = time.Second
 		if len(res.Items) == 0 {
+			backoff = time.Second
 			continue
 		}
 		if len(lanes) == 1 && lanes[0] == "events" {
-			r.handleEventsBatch(ctx, res.Items)
+			if failed := r.handleEventsBatch(ctx, res.Items); failed {
+				if ctx.Err() != nil {
+					return
+				}
+				sleep(ctx, backoff)
+				backoff = min(2*backoff, 30*time.Second)
+			} else {
+				backoff = time.Second
+			}
 			continue
 		}
+		backoff = time.Second
 		for _, item := range res.Items {
 			r.handleItem(ctx, item)
 		}
@@ -187,8 +202,20 @@ func (r *InboxRunner) handleItem(ctx context.Context, item InboxItem) {
 	}
 }
 
-func (r *InboxRunner) handleEventsBatch(ctx context.Context, items []InboxItem) {
+func isPermanentEventError(err error) bool {
+	var p *Problem
+	if errors.As(err, &p) {
+		return p.Status >= 400 && p.Status < 500 &&
+			p.Status != http.StatusTooManyRequests &&
+			p.Status != http.StatusRequestTimeout &&
+			p.Status != http.StatusUnauthorized
+	}
+	return false
+}
+
+func (r *InboxRunner) handleEventsBatch(ctx context.Context, items []InboxItem) bool {
 	var ackUpto int64
+	hadFailure := false
 	for _, item := range items {
 		if ctx.Err() != nil {
 			break
@@ -226,22 +253,56 @@ func (r *InboxRunner) handleEventsBatch(ctx context.Context, items []InboxItem) 
 			}
 		}
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			perm := isPermanentEventError(err)
+			if hasID && r.evLastFailID == id {
+				r.evFailCount++
+			} else {
+				r.evLastFailID = id
+				r.evFailCount = 1
+			}
+			if perm || r.evFailCount >= maxEventItemRetries {
+				r.log.Error("inbox: dropping poison-pill event item", "id", item.ID, "kind", item.Kind, "permanent", perm, "attempts", r.evFailCount, "err", err)
+				r.evLastFailID = 0
+				r.evFailCount = 0
+				if hasID && id > ackUpto {
+					ackUpto = id
+				}
+				continue
+			}
 			r.log.Warn("inbox: event processing failed, stopping batch before ack", "id", item.ID, "kind", item.Kind, "err", err)
+			hadFailure = true
 			break
+		}
+		if hasID && r.evLastFailID == id {
+			r.evLastFailID = 0
+			r.evFailCount = 0
 		}
 		if hasID && id > ackUpto {
 			ackUpto = id
 		}
 	}
 	if ackUpto > 0 {
-		if err := r.c.DoJSON(ctx, http.MethodPost, "/api/v1/addon/inbox/ack",
+		ackCtx := ctx
+		var cancel context.CancelFunc
+		if ctx.Err() != nil {
+			ackCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		}
+		err := r.c.DoJSON(ackCtx, http.MethodPost, "/api/v1/addon/inbox/ack",
 			map[string]any{"lane": "events", "upto": ackUpto},
 			nil,
 			RequestOptions{},
-		); err != nil && ctx.Err() == nil {
+		)
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
 			r.log.Warn("inbox: events ack failed", "upto", ackUpto, "err", err)
 		}
 	}
+	return hadFailure
 }
 
 func (r *InboxRunner) replyOK(ctx context.Context, lease string, result any) {
@@ -298,7 +359,8 @@ func (e *RPCError) Error() string {
 }
 
 func errorCodeOf(err error) string {
-	if re, ok := err.(*RPCError); ok && re.Code != "" {
+	var re *RPCError
+	if errors.As(err, &re) && re.Code != "" {
 		return re.Code
 	}
 	return "internal"

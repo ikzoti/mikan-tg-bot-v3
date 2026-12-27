@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -149,8 +150,27 @@ func (c *Client) ShareURLDenied() bool {
 	return c != nil && c.shareURLDenied.Load()
 }
 
-// rewriteShareURLToCallback replaces https://t.me/share/url?... inline buttons with callback_data "rf:share"
-// while preserving label, icon_custom_emoji_id, and style.
+// ResetShareURLDenied clears the sticky share-URL denial flag (called on configure/grant updates
+// so whitelisting t.me in link_hosts takes effect without restarting the container).
+func (c *Client) ResetShareURLDenied() {
+	if c != nil {
+		c.shareURLDenied.Store(false)
+	}
+}
+
+func isReferralShareURL(raw string) bool {
+	if !strings.HasPrefix(raw, "https://t.me/share/url?") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(u.Query().Get("url"), "start=ref_")
+}
+
+// rewriteShareURLToCallback replaces referral https://t.me/share/url?... inline buttons with
+// callback_data "rf:share" while preserving label, icon_custom_emoji_id, and style.
 func rewriteShareURLToCallback(body []byte) ([]byte, bool) {
 	if !bytes.Contains(body, []byte("https://t.me/share/url?")) {
 		return nil, false
@@ -171,7 +191,7 @@ func rewriteShareURLToCallback(body []byte) ([]byte, bool) {
 				if !ok {
 					continue
 				}
-				if u, _ := btn["url"].(string); strings.HasPrefix(u, "https://t.me/share/url?") {
+				if u, _ := btn["url"].(string); isReferralShareURL(u) {
 					delete(btn, "url")
 					btn["callback_data"] = "rf:share"
 					changed = true
@@ -279,10 +299,12 @@ func (o *Outbox) OnGone(f func(chat int64)) {
 	o.gone = f
 }
 
-// PurgeBulk drops all queued bulk jobs immediately (for instant broadcast cancellation)
-// and invokes their done callbacks with context.Canceled outside the lock.
+// PurgeBulk drops all queued bulk jobs immediately (for instant broadcast cancellation),
+// bumps bulkGen so in-flight bulk jobs do not re-enqueue on retry, and invokes their done
+// callbacks with context.Canceled outside the lock.
 func (o *Outbox) PurgeBulk() int {
 	o.mu.Lock()
+	o.bulkGen++
 	var dropped []*job
 	for e := o.queues[prioBulk].Front(); e != nil; e = e.Next() {
 		j := e.Value.(*job)

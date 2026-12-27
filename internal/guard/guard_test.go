@@ -33,8 +33,11 @@ func TestLinkAttemptAntiBruteforce(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	g := New(Config{Enabled: true, MsgRate: 5, MsgBurst: 5, LinkMaxAttempts: 2, LinkWindowMin: 5}, func() time.Time { return now })
 
-	if !g.AllowLinkAttempt(7) || !g.AllowLinkAttempt(7) {
-		t.Fatal("first two link attempts should be allowed")
+	if !g.AllowLinkAttempt(7) {
+		t.Fatal("first link attempt should be allowed")
+	}
+	if !g.AllowLinkAttempt(7) {
+		t.Fatal("second link attempt should be allowed")
 	}
 	if g.AllowLinkAttempt(7) {
 		t.Fatal("third attempt inside window must be blocked")
@@ -80,8 +83,11 @@ func TestIsRateLimitedDoesNotConsumeTokens(t *testing.T) {
 	if g.IsRateLimited(55) {
 		t.Fatal("fresh user must not be rate limited")
 	}
-	if !g.AllowInteraction(55) || !g.AllowInteraction(55) {
-		t.Fatal("first 2 interactions should pass")
+	if !g.AllowInteraction(55) {
+		t.Fatal("first interaction should pass")
+	}
+	if !g.AllowInteraction(55) {
+		t.Fatal("second interaction should pass")
 	}
 	if !g.IsRateLimited(55) {
 		t.Fatal("user should be rate limited after exhausting burst")

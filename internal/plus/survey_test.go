@@ -139,10 +139,10 @@ func TestSurveysConfigStoreAndSummary(t *testing.T) {
 	}
 
 	sv := NewSurveys(kv, log, func() time.Time { return now })
-	if !sv.MarkSent(101, now.Unix()) {
+	if !sv.MarkSent(101, 5001, now.Unix()) {
 		t.Fatal("first MarkSent should succeed")
 	}
-	if sv.MarkSent(101, now.Unix()) {
+	if sv.MarkSent(101, 5001, now.Unix()) {
 		t.Fatal("duplicate MarkSent should return false")
 	}
 	if !sv.WasSent(101) {

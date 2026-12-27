@@ -34,7 +34,7 @@ func TestBuildUIBundleDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gzip reader: %v", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	foundIndex := false
 	for {

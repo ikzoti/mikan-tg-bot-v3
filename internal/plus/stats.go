@@ -63,7 +63,7 @@ func ValidStatTag(tag string) bool {
 	switch prefix {
 	case "r", "m", "b", "h":
 		for _, r := range rest {
-			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '.') {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '.' {
 				return false
 			}
 		}

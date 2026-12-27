@@ -20,6 +20,9 @@ const (
 	surveysKey       = "surveys"
 	maxSurveyOptions = 6
 	maxSurveyRecent  = 30
+	maxSurveyBytes   = 60 << 10
+	surveySentTTL    = 14 * 24 * time.Hour // surveyEligibleSub ignores trials >24h past due
+	surveyAnswerTTL  = 90 * 24 * time.Hour
 )
 
 var surveyOptIDRe = regexp.MustCompile(`^[a-z0-9_]{1,16}$`)
@@ -186,6 +189,7 @@ type surveyState struct {
 	AnsweredTotal int64            `json:"answered_total,omitempty"`
 	Counts        map[string]int64 `json:"counts,omitempty"`
 	Sent          map[string]int64 `json:"sent,omitempty"`
+	SentBy        map[string]int64 `json:"sent_by,omitempty"` // subID -> recipient tgID (prevents cross-user vote hijacking)
 	Answered      map[string]int64 `json:"answered,omitempty"`
 	Recent        []SurveyRecent   `json:"recent,omitempty"`
 }
@@ -194,6 +198,7 @@ func emptySurveyState() surveyState {
 	return surveyState{
 		Counts:   map[string]int64{},
 		Sent:     map[string]int64{},
+		SentBy:   map[string]int64{},
 		Answered: map[string]int64{},
 		Recent:   []SurveyRecent{},
 	}
@@ -206,10 +211,12 @@ type Surveys struct {
 	now    func() time.Time
 	loaded atomic.Bool
 
-	mu    sync.Mutex
-	st    surveyState
-	ver   int64
-	dirty bool
+	writeMu sync.Mutex
+	mu      sync.Mutex
+	st      surveyState
+	ver     int64
+	gen     uint64
+	dirty   bool
 }
 
 func NewSurveys(kv *KV, log *slog.Logger, now func() time.Time) *Surveys {
@@ -224,24 +231,39 @@ func NewSurveys(kv *KV, log *slog.Logger, now func() time.Time) *Surveys {
 		log: log,
 		now: now,
 		st:  emptySurveyState(),
+		ver: -1,
 	}
 }
 
 func (s *Surveys) Loaded() bool { return s.loaded.Load() }
 
 func (s *Surveys) Load(ctx context.Context) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.loadLocked(ctx)
+}
+
+func (s *Surveys) loadLocked(ctx context.Context) error {
 	if s.kv == nil {
 		s.loaded.Store(true)
 		return nil
 	}
 	raw, ver, err := s.kv.Get(ctx, surveysKey)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	notFound := errors.Is(err, ErrNotFound)
+	if err != nil && !notFound {
 		return err
 	}
 	st := emptySurveyState()
-	if err == nil && len(raw) > 0 {
-		if err := json.Unmarshal(raw, &st); err != nil {
-			return fmt.Errorf("surveys: decode: %w", err)
+	if !notFound && len(raw) > 0 {
+		if jErr := json.Unmarshal(raw, &st); jErr != nil {
+			s.log.Error("surveys: corrupt KV json, continuing in degraded mode", "err", jErr)
+			s.mu.Lock()
+			if ver > 0 && ver > s.ver {
+				s.ver = ver
+			}
+			s.mu.Unlock()
+			s.loaded.Store(true)
+			return nil
 		}
 		if st.Counts == nil {
 			st.Counts = map[string]int64{}
@@ -249,13 +271,20 @@ func (s *Surveys) Load(ctx context.Context) error {
 		if st.Sent == nil {
 			st.Sent = map[string]int64{}
 		}
+		if st.SentBy == nil {
+			st.SentBy = map[string]int64{}
+		}
 		if st.Answered == nil {
 			st.Answered = map[string]int64{}
 		}
 	}
 	s.mu.Lock()
 	mergeSurveys(&s.st, &st)
-	s.ver = ver
+	if notFound {
+		s.ver = -1
+	} else if ver > 0 && ver > s.ver {
+		s.ver = ver
+	}
 	s.mu.Unlock()
 	s.loaded.Store(true)
 	return nil
@@ -269,6 +298,11 @@ func mergeSurveys(dst, remote *surveyState) {
 	}
 	for k, v := range remote.Sent {
 		dst.Sent[k] = max(dst.Sent[k], v)
+	}
+	for k, tg := range remote.SentBy {
+		if dst.SentBy[k] == 0 && tg > 0 {
+			dst.SentBy[k] = tg
+		}
 	}
 	for k, v := range remote.Answered {
 		dst.Answered[k] = max(dst.Answered[k], v)
@@ -310,46 +344,163 @@ func (s *Surveys) Run(ctx context.Context) {
 	}
 }
 
+func pruneSurveyStateToFit(st *surveyState, now time.Time, limit int) ([]byte, error) {
+	sentCutoff := now.Add(-surveySentTTL).Unix()
+	ansCutoff := now.Add(-surveyAnswerTTL).Unix()
+	for k, ts := range st.Sent {
+		if ts > 0 && ts < sentCutoff {
+			delete(st.Sent, k)
+			delete(st.SentBy, k)
+		}
+	}
+	for k := range st.SentBy {
+		if st.Sent[k] == 0 {
+			delete(st.SentBy, k)
+		}
+	}
+	for k, ts := range st.Answered {
+		if ts > 0 && ts < ansCutoff {
+			delete(st.Answered, k)
+		}
+	}
+	raw, err := json.Marshal(st)
+	if err != nil || len(raw) <= limit {
+		return raw, err
+	}
+	evictOldest := func(m map[string]int64, companion map[string]int64) error {
+		type entry struct {
+			k  string
+			ts int64
+		}
+		list := make([]entry, 0, len(m))
+		for k, ts := range m {
+			list = append(list, entry{k: k, ts: ts})
+		}
+		slices.SortFunc(list, func(a, b entry) int {
+			if a.ts != b.ts {
+				if a.ts < b.ts {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.k, b.k)
+		})
+		for idx := 0; len(raw) > limit && idx < len(list); {
+			excess := len(raw) - limit
+			saved := 0
+			for idx < len(list) && (saved == 0 || saved < excess) {
+				delete(m, list[idx].k)
+				if companion != nil {
+					delete(companion, list[idx].k)
+				}
+				saved += 24
+				idx++
+			}
+			var mErr error
+			raw, mErr = json.Marshal(st)
+			if mErr != nil {
+				return mErr
+			}
+		}
+		return nil
+	}
+	if err := evictOldest(st.Answered, nil); err != nil {
+		return nil, err
+	}
+	if len(raw) > limit {
+		if err := evictOldest(st.Sent, st.SentBy); err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
+}
+
 func (s *Surveys) Flush(ctx context.Context) error {
 	if s.kv == nil {
 		return nil
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if !s.loaded.Load() {
+		if err := s.loadLocked(ctx); err != nil {
+			return err
+		}
+	}
+	prunedRetry := false
 	for range 3 {
 		s.mu.Lock()
 		if !s.dirty {
 			s.mu.Unlock()
 			return nil
 		}
-		cutoff := s.now().Add(-180 * 24 * time.Hour).Unix()
-		for k, ts := range s.st.Sent {
-			if ts > 0 && ts < cutoff {
-				delete(s.st.Sent, k)
-			}
-		}
-		for k, ts := range s.st.Answered {
-			if ts > 0 && ts < cutoff {
-				delete(s.st.Answered, k)
-			}
-		}
-		body, err := json.Marshal(s.st)
+		body, err := pruneSurveyStateToFit(&s.st, s.now(), maxSurveyBytes)
 		ver := s.ver
+		gen := s.gen
 		s.mu.Unlock()
 		if err != nil {
 			return err
 		}
+		if ver == 0 {
+			ver = -1
+		}
 		newVer, err := s.kv.Put(ctx, surveysKey, body, ver, 0)
 		if errors.Is(err, ErrConflict) {
-			if loadErr := s.Load(ctx); loadErr != nil {
+			if loadErr := s.loadLocked(ctx); loadErr != nil {
 				return loadErr
 			}
 			continue
+		}
+		if isPermanentKVError(err) {
+			if !prunedRetry && strings.Contains(err.Error(), "HTTP 413") && len(body) > 4<<10 {
+				prunedRetry = true
+				s.mu.Lock()
+				body2, pErr := pruneSurveyStateToFit(&s.st, s.now(), len(body)/2)
+				ver2 := s.ver
+				gen2 := s.gen
+				s.mu.Unlock()
+				if pErr == nil && len(body2) < len(body) {
+					if ver2 == 0 {
+						ver2 = -1
+					}
+					newVer2, err2 := s.kv.Put(ctx, surveysKey, body2, ver2, 0)
+					if err2 == nil {
+						s.mu.Lock()
+						if newVer2 > s.ver {
+							s.ver = newVer2
+						}
+						if s.gen == gen2 {
+							s.dirty = false
+						}
+						s.mu.Unlock()
+						return nil
+					}
+					if errors.Is(err2, ErrConflict) {
+						if loadErr := s.loadLocked(ctx); loadErr != nil {
+							return loadErr
+						}
+						continue
+					}
+					err = err2
+				}
+			}
+			if isPermanentKVError(err) {
+				s.mu.Lock()
+				s.dirty = false
+				s.mu.Unlock()
+				s.log.Error("surveys: permanent KV write error, pausing flush until next change", "bytes", len(body), "err", err)
+			}
+			return err
 		}
 		if err != nil {
 			return err
 		}
 		s.mu.Lock()
-		s.ver = newVer
-		s.dirty = false
+		if newVer > s.ver {
+			s.ver = newVer
+		}
+		if s.gen == gen {
+			s.dirty = false
+		}
 		s.mu.Unlock()
 		return nil
 	}
@@ -368,9 +519,9 @@ func (s *Surveys) WasSent(subID int64) bool {
 	return s.st.Sent[surveySubKey(subID)] != 0
 }
 
-// MarkSent records that a survey prompt was sent for subID (idempotent).
-func (s *Surveys) MarkSent(subID, now int64) bool {
-	if subID <= 0 {
+// MarkSent records that a survey prompt was sent for subID to recipient tgID (idempotent).
+func (s *Surveys) MarkSent(subID, tgID, now int64) bool {
+	if subID <= 0 || tgID <= 0 {
 		return false
 	}
 	k := surveySubKey(subID)
@@ -380,23 +531,28 @@ func (s *Surveys) MarkSent(subID, now int64) bool {
 		return false
 	}
 	s.st.Sent[k] = now
+	s.st.SentBy[k] = tgID
 	s.st.SentTotal++
 	s.dirty = true
+	s.gen++
 	return true
 }
 
 // RecordAnswer records a subscriber's survey response once per trial subscription.
-// Returns false if this trial was already answered.
+// Verifies that subID was actually sent to tgID (preventing cross-user vote hijacking).
 func (s *Surveys) RecordAnswer(subID, tgID int64, name, optID, label string, now int64) bool {
-	if tgID <= 0 || optID == "" {
+	if subID <= 0 || tgID <= 0 || optID == "" {
 		return false
 	}
-	key := "tg:" + strconv.FormatInt(tgID, 10)
-	if subID > 0 {
-		key = surveySubKey(subID)
-	}
+	key := surveySubKey(subID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.st.Sent[key] == 0 {
+		return false
+	}
+	if owner := s.st.SentBy[key]; owner > 0 && owner != tgID {
+		return false
+	}
 	if s.st.Answered[key] != 0 {
 		return false
 	}
@@ -415,6 +571,7 @@ func (s *Surveys) RecordAnswer(subID, tgID int64, name, optID, label string, now
 		s.st.Recent = s.st.Recent[:maxSurveyRecent]
 	}
 	s.dirty = true
+	s.gen++
 	return true
 }
 
@@ -457,14 +614,79 @@ func (s *Surveys) Summary(cfg SurveyConfig) SurveySummary {
 	return out
 }
 
-// Reset clears aggregated survey counters and recent responses while keeping Sent dedup keys intact.
+// Reset clears aggregated survey counters and recent responses while keeping Sent/Answered dedup keys intact.
+// Serialized via writeMu with CAS retries so concurrent Flush cannot resurrect cleared stats via mergeSurveys.
 func (s *Surveys) Reset(ctx context.Context) error {
-	s.mu.Lock()
-	s.st.SentTotal = 0
-	s.st.AnsweredTotal = 0
-	s.st.Counts = map[string]int64{}
-	s.st.Recent = []SurveyRecent{}
-	s.dirty = true
-	s.mu.Unlock()
-	return s.Flush(ctx)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.kv == nil {
+		s.mu.Lock()
+		s.st.SentTotal = 0
+		s.st.AnsweredTotal = 0
+		s.st.Counts = map[string]int64{}
+		s.st.Recent = []SurveyRecent{}
+		s.dirty = false
+		s.gen++
+		s.mu.Unlock()
+		return nil
+	}
+	if !s.loaded.Load() {
+		if err := s.loadLocked(ctx); err != nil {
+			return err
+		}
+	}
+	for range 3 {
+		s.mu.Lock()
+		next := surveyState{
+			Counts:   map[string]int64{},
+			Sent:     make(map[string]int64, len(s.st.Sent)),
+			SentBy:   make(map[string]int64, len(s.st.SentBy)),
+			Answered: make(map[string]int64, len(s.st.Answered)),
+			Recent:   []SurveyRecent{},
+		}
+		for k, v := range s.st.Sent {
+			next.Sent[k] = v
+		}
+		for k, v := range s.st.SentBy {
+			next.SentBy[k] = v
+		}
+		for k, v := range s.st.Answered {
+			next.Answered[k] = v
+		}
+		body, err := pruneSurveyStateToFit(&next, s.now(), maxSurveyBytes)
+		ver := s.ver
+		gen := s.gen
+		s.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if ver == 0 {
+			ver = -1
+		}
+		newVer, err := s.kv.Put(ctx, surveysKey, body, ver, 0)
+		if errors.Is(err, ErrConflict) {
+			if loadErr := s.loadLocked(ctx); loadErr != nil {
+				return loadErr
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.st.SentTotal = 0
+		s.st.AnsweredTotal = 0
+		s.st.Counts = map[string]int64{}
+		s.st.Recent = []SurveyRecent{}
+		if newVer > s.ver {
+			s.ver = newVer
+		}
+		if s.gen == gen {
+			s.dirty = false
+		}
+		s.gen++
+		s.mu.Unlock()
+		return nil
+	}
+	return ErrConflict
 }

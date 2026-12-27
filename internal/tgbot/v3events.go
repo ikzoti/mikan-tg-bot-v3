@@ -115,20 +115,57 @@ func (b *Bot) HandleNotice(ctx context.Context, id int64, n v3.BotNotice) error 
 		return nil
 
 	case "user.expiring", "user.expired", "traffic.90", "traffic.100":
+		if n.TgID == 0 {
+			b.markNoticeTold(id)
+			return nil
+		}
+		ctx = WithTgID(ctx, n.TgID)
+		b.invalidateUser(ctx, n.User)
 		days, _ := strconv.Atoi(n.VarString("days"))
-		data, _ := json.Marshal(events.Notice{Days: days})
-		err := b.HandleEvent(ctx, events.Event{
+		noticePayload := events.Notice{Days: days}
+		data, _ := json.Marshal(noticePayload)
+		ev := events.Event{
 			ID:     id,
 			Type:   n.Type,
 			At:     b.d.Now(),
 			UserID: n.User,
 			TgID:   n.TgID,
 			Data:   data,
-		})
-		if err == nil {
-			b.markNoticeTold(id)
 		}
-		return err
+		var u db.User
+		if n.User != 0 {
+			var err error
+			if u, err = b.d.Backend.User(ctx, n.User); err != nil {
+				if !gone(err) {
+					return err
+				}
+				u = db.User{}
+			}
+		}
+		if u.ID == 0 && n.User != 0 {
+			if acc, err := b.d.Backend.Context(ctx, n.TgID); err == nil {
+				for _, s := range acc.Links {
+					if s.ID == n.User {
+						u = s
+						break
+					}
+				}
+			}
+		}
+		if u.ID == 0 {
+			u = noticeFallbackUser(n)
+		}
+		// Mikan panel already authenticated n.TgID on bot.notice; populate owner if pii was omitted.
+		if u.SDKOwner == 0 {
+			u.SDKOwner = n.TgID
+		}
+		if u.ID == 0 || (u.SDKLink != nil && u.SDKOwner != n.TgID) {
+			b.markNoticeTold(id)
+			return nil
+		}
+		b.deliverReminderNotice(ctx, ev, noticePayload, u)
+		b.markNoticeTold(id)
+		return nil
 
 	case "balance.topup":
 		if n.TgID == 0 {

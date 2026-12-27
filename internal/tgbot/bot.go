@@ -179,12 +179,20 @@ func (b *Bot) onMessage(ctx context.Context, m *tgate.Message, mikan *tgate.Mika
 	chat := m.Chat.ID
 	cfg := b.config(ctx)
 	w := wordsFor(cfg.Lang)
+	// Process manual balance top-up messages before CleanChat deletes m.MessageID,
+	// enforce the mandatory channel gate, and preserve submitted receipt photos so
+	// Mikan can safely read/forward m.MessageID.
+	if b.passes(ctx, cfg, chat, false) {
+		if next, topupNotice, handled := b.tryTopupMessage(ctx, w, m); handled {
+			if cfg.CleanChat && !hasPicture(m) {
+				b.tidy(chat, m.MessageID)
+			}
+			b.freshScreen(chat, next, topupNotice)
+			return
+		}
+	}
 	if cfg.CleanChat {
 		b.tidy(chat, m.MessageID)
-	}
-	if next, topupNotice, handled := b.tryTopupMessage(ctx, w, m); handled {
-		b.freshScreen(chat, next, topupNotice)
-		return
 	}
 	var notice string
 	text := strings.TrimSpace(m.Text)
@@ -277,16 +285,12 @@ func (b *Bot) freshScreen(chat int64, cmd, notice string) {
 		page menuPage
 	)
 	b.d.Outbox.Reply(chat, "menu:"+strconv.FormatInt(chat, 10), 1, func(ctx context.Context, c *tgate.Client) error {
+		ctx = WithTgID(ctx, chat)
 		once.Do(func() {
 			page = b.screen(ctx, b.config(ctx), chat, cmd, notice)
 		})
 		return b.replaceMenu(ctx, c, chat, page)
 	})
-}
-
-func (b *Bot) sendMenu(ctx context.Context, c *tgate.Client, chat int64, notice string) error {
-	page := b.screen(ctx, b.config(ctx), chat, "m", notice)
-	return b.replaceMenu(ctx, c, chat, page)
 }
 
 func (b *Bot) replaceMenu(ctx context.Context, c *tgate.Client, chat int64, page menuPage) error {
@@ -328,14 +332,17 @@ func (b *Bot) answer(ctx context.Context, id string) {
 	if !b.firstAnswer(id) {
 		return
 	}
+	actx := context.WithoutCancel(ctx)
 	b.d.Go(func() {
+		tctx, cancel := context.WithTimeout(actx, 5*time.Second)
+		defer cancel()
 		select {
 		case b.answerSem <- struct{}{}:
 			defer func() { <-b.answerSem }()
-		case <-ctx.Done():
+		case <-tctx.Done():
 			return
 		}
-		b.answerNow(ctx, id)
+		b.answerNow(tctx, id)
 	})
 }
 

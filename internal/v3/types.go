@@ -231,7 +231,7 @@ func (n BotNotice) StateString() string {
 	return *n.State
 }
 
-// VarString extracts a string (or integer) template variable from BotNotice.Vars.
+// VarString extracts a string, number, or boolean template variable from BotNotice.Vars.
 func (n BotNotice) VarString(key string) string {
 	raw, ok := n.Vars[key]
 	if !ok || len(raw) == 0 {
@@ -244,6 +244,10 @@ func (n BotNotice) VarString(key string) string {
 	var num json.Number
 	if json.Unmarshal(raw, &num) == nil {
 		return num.String()
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return strconv.FormatBool(b)
 	}
 	return ""
 }

@@ -174,6 +174,9 @@ func (a *Auto) Normalize() {
 			r.Audience = ""
 			r.OnlyNoActive = false
 		}
+		if r.Trigger != "after_end" && r.Trigger != "traffic_pct" {
+			r.OnlyNoActive = false
+		}
 		if r.Trigger != "expiring" {
 			r.Days = 0
 		}
@@ -324,7 +327,7 @@ func (m *Media) valid(field, text string) error {
 	if m == nil {
 		return nil
 	}
-	if !slices.Contains([]string{"photo", "animation", "video", "document"}, m.Kind) || !(fileID.MatchString(m.Source) || httpsURL(m.Source)) {
+	if !slices.Contains([]string{"photo", "animation", "video", "document"}, m.Kind) || (!fileID.MatchString(m.Source) && !httpsURL(m.Source)) {
 		return &FieldError{field + ".media", "укажите тип вложения и HTTPS-адрес или file_id Telegram"}
 	}
 	if utf8.RuneCountInString(text) > MaxPhotoText {

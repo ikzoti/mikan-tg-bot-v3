@@ -91,17 +91,6 @@ func (a Available) Any() bool { return a.Stars || a.Balance || a.Rub() }
 // Rub: some provider takes rubles.
 func (a Available) Rub() bool { return len(a.Addons) > 0 }
 
-func (a Available) has(provider string) bool {
-	if provider == Stars {
-		return a.Stars
-	}
-	if provider == Balance {
-		return a.Balance
-	}
-	id := AddonID(provider)
-	return id != "" && slices.Contains(a.Addons, id)
-}
-
 // Restrict narrows a to the payment methods present in methods (e.g. from one v3 offer's prices).
 // Empty methods keeps a as is so callers without per-offer method lists stay unchanged.
 func (a Available) Restrict(methods []string) Available {
@@ -169,29 +158,6 @@ type InvoiceRequest struct {
 	TermDays  *int64 // the term's days; nil: the tariff's first term
 	Provider  string
 	PromoCode string
-}
-
-// prices are the prices of an item the available providers take: 0 where none does.
-func (av Available) prices(stars, rub sql.NullInt64) (inStars, inRub int64) {
-	if av.Stars && stars.Valid {
-		inStars = stars.Int64
-	}
-	if av.Rub() && rub.Valid {
-		inRub = rub.Int64
-	}
-	return inStars, inRub
-}
-
-// price is what a buyer pays with provider for an item with these prices: Stars for
-// Stars, rubles for the others; ok false when the provider cannot take it now.
-func (av Available) price(provider string, stars, rub sql.NullInt64) (amount int64, currency string, ok bool) {
-	switch {
-	case provider == Stars && av.Stars && stars.Valid:
-		return stars.Int64, "XTR", true
-	case provider != Stars && av.has(provider) && rub.Valid:
-		return rub.Int64, "RUB", true
-	}
-	return 0, "", false
 }
 
 // Describe is tariff t bought for a term of days in a line, "30 days · 100 GB · 3

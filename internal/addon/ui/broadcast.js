@@ -88,8 +88,10 @@ window.BroadcastTab = (() => {
     $("bc-busy").hidden = !active;
     const startBtn = $("bc-start");
     const noHolder = !!(view && !view.holder);
-    startBtn.disabled = !!active || !view || noHolder || startingBroadcast;
-    startBtn.title = noHolder ? "Сначала нажмите «Отдать бота» в разделе «Аддоны» панели Mikan" : "";
+    if (startBtn) {
+      startBtn.disabled = !!active || !view || noHolder || startingBroadcast;
+      startBtn.title = noHolder ? "Сначала нажмите «Отдать бота» в разделе «Аддоны» панели Mikan" : "";
+    }
     $("bc-holder-hint").hidden = !noHolder;
     clearTimeout(pollTimer);
     if (j && j.state === "running" && isVisible() && !confirmingCancel) {

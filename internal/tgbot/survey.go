@@ -3,7 +3,6 @@ package tgbot
 import (
 	"context"
 	"fmt"
-	"html"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,14 +57,16 @@ func (b *Bot) surveyTick(ctx context.Context, now time.Time) {
 				break
 			}
 			if hasAnyWorkingSub(freshSubs) || hasAnyPaidSub(freshSubs) {
+				b.x.auto.markSubFailed(s.ID, now)
 				break
 			}
 			idx := slices.IndexFunc(freshSubs, func(x plus.Sub) bool { return x.ID == s.ID })
 			if idx < 0 || !surveyEligibleSub(cfg, freshSubs[idx], delaySec, t) {
+				b.x.auto.markSubFailed(s.ID, now)
 				continue
 			}
 			fresh := freshSubs[idx]
-			if !b.x.e.Surveys.MarkSent(fresh.ID, t) {
+			if !b.x.e.Surveys.MarkSent(fresh.ID, tg, t) {
 				continue
 			}
 			vars := b.msgVars(w, brand, tg, &fresh)
@@ -136,10 +137,12 @@ func (b *Bot) onSurveyAnswer(ctx context.Context, q *tgate.CallbackQuery, rest s
 	}
 	subStr, optID, ok := strings.Cut(rest, ":")
 	if !ok {
-		optID = rest
-		subStr = "0"
+		return
 	}
-	subID, _ := strconv.ParseInt(subStr, 10, 64)
+	subID, err := strconv.ParseInt(subStr, 10, 64)
+	if err != nil || subID <= 0 {
+		return
+	}
 	optID = strings.TrimSpace(optID)
 	cfg := b.x.set.Get().Survey
 	botCfg := b.config(ctx)
@@ -161,6 +164,9 @@ func (b *Bot) onSurveyAnswer(ctx context.Context, q *tgate.CallbackQuery, rest s
 		name = q.From.FirstName
 	}
 	recorded := b.x.e.Surveys.RecordAnswer(subID, chat, name, chosen.ID, chosen.Label, b.d.Now().Unix())
+	if !recorded {
+		return
+	}
 
 	brand := b.brand(ctx)
 	vars := map[string]string{
@@ -240,13 +246,4 @@ func (b *Bot) surveyActionButton(ctx context.Context, cfg Config, w *words, acti
 		return tgate.Button{Text: lbl, CallbackData: freshCode + ":m"}, true
 	}
 	return tgate.Button{}, false
-}
-
-// formatSurveyPreview renders an HTML preview string (used in tests).
-func formatSurveyPreview(question string, vars map[string]string) string {
-	s := render(question, vars)
-	if strings.TrimSpace(s) == "" {
-		return html.EscapeString("—")
-	}
-	return s
 }

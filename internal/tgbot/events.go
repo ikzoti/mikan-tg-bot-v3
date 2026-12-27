@@ -72,7 +72,6 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 		b.invalidateUser(ctx, e.UserID)
 		var n events.Notice
 		_ = json.Unmarshal(e.Data, &n)
-		kind := noticeKind(e.Type, n.Days)
 		u, err := b.d.Backend.User(ctx, e.UserID)
 		if gone(err) {
 			return nil
@@ -83,28 +82,33 @@ func (b *Bot) HandleEvent(ctx context.Context, e events.Event) error {
 		if u.SDKLink != nil && u.SDKOwner != e.TgID {
 			return nil
 		}
-		if b.autoEvent(ctx, e, u) {
-			return nil
-		}
-		bi := b.builtinOf(kind)
-		if bi.Mode == "off" {
-			return nil
-		}
-		cfg := b.config(ctx)
-		w := wordsFor(cfg.Lang)
-		now := b.d.Now()
-		if bi.Mode == "own" {
-			b.ownBuiltin(ctx, kind, e.TgID, u.ID, b.noticeVars(ctx, w, e.TgID, u), true)
-			return nil
-		}
-		text, kb := b.noticeMessage(ctx, cfg, w, u, kind, now)
-		silent, chat := cfg.QuietNight && night(now), e.TgID
-		b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {
-			_, err := c.Send(ctx, chat, text, kb, silent)
-			return err
-		}, b.countBuiltin(kind))
+		b.deliverReminderNotice(ctx, e, n, u)
 	}
 	return nil
+}
+
+func (b *Bot) deliverReminderNotice(ctx context.Context, e events.Event, n events.Notice, u db.User) {
+	kind := noticeKind(e.Type, n.Days)
+	if b.autoEvent(ctx, e, u) {
+		return
+	}
+	bi := b.builtinOf(kind)
+	if bi.Mode == "off" {
+		return
+	}
+	cfg := b.config(ctx)
+	w := wordsFor(cfg.Lang)
+	now := b.d.Now()
+	if bi.Mode == "own" {
+		b.ownBuiltin(ctx, kind, e.TgID, u.ID, b.noticeVars(ctx, w, e.TgID, u), true)
+		return
+	}
+	text, kb := b.noticeMessage(ctx, cfg, w, u, kind, now)
+	silent, chat := cfg.QuietNight && night(now), e.TgID
+	b.d.Outbox.Notice(chat, func(ctx context.Context, c *tgate.Client) error {
+		_, err := c.Send(ctx, chat, text, kb, silent)
+		return err
+	}, b.countBuiltin(kind))
 }
 
 // WebhookMessage delivers the administrator's custom reaction to a signed Mikan webhook.

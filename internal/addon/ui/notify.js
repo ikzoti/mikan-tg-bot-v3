@@ -444,7 +444,15 @@ window.NotifyTab = (() => {
         };
         const onCb = el("input", { type: "checkbox" });
         onCb.checked = !!cur.on;
-        onCb.onchange = () => { cur.on = onCb.checked; pruneOrKeepHook(); onChange(); renderHooks(); };
+        onCb.onchange = () => {
+          cur.on = onCb.checked;
+          if (cur.on && typ.startsWith("node.") && !cur.chat && !cur.target) {
+            cur.target = "alert";
+          }
+          pruneOrKeepHook();
+          onChange();
+          renderHooks();
+        };
 
         const targetSel = el("select");
         if (!typ.startsWith("node.")) {

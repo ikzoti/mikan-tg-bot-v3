@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,7 +41,7 @@ func (b *Bot) Holds(ctx context.Context) bool {
 	r.mu.Unlock()
 	_, err := b.d.Client.Me(ctx)
 	var ae *tgate.APIError
-	h := !(errors.As(err, &ae) && ae.Code == 401)
+	h := !errors.As(err, &ae) || ae.Code != 401
 	if err != nil && h {
 		if hasPrev {
 			return prevHolds
@@ -492,11 +493,11 @@ func (b *Bot) sendJob(ctx context.Context, j *plus.Broadcast) error {
 				// Purged by instant cancellation: do not count as failed or done.
 				inFlight.Add(-1)
 				return
-			case notHolderErr(err):
+			case notHolderErr(err) || (errors.As(err, &ae) && ae.Code == 403 && strings.Contains(strings.ToLower(ae.Description), "grant_suspended")):
 				lost.Store(true)
 				inFlight.Add(-1)
 				return
-			case errors.As(err, &ae) && ae.Code == 403:
+			case tgate.IsUserBlocked(err):
 				blocked.Add(1)
 			default:
 				failed.Add(1)

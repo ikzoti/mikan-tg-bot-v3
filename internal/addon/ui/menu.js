@@ -358,7 +358,8 @@ window.MenuTab = (() => {
   function renderRoots() {
     $("menu-on").checked = !!draft.on;
     $("menu-on").disabled = false;
-    $("menu-starter").disabled = false;
+    const starterBtn = $("menu-starter");
+    if (starterBtn) starterBtn.disabled = false;
     $("screen-add").disabled = false;
     fillRootSelect($("menu-main"), draft.main, true, "— выберите главный экран —");
     fillRootSelect($("menu-expired"), draft.expired, true, "— как главное меню —");
@@ -442,7 +443,8 @@ window.MenuTab = (() => {
     $("menu-populated").hidden = !hasScreens;
     $("menu-empty").hidden = hasScreens;
     $("menu-on-wrap").hidden = !hasScreens;
-    $("menu-starter").hidden = !hasScreens;
+    const starterBtn = $("menu-starter");
+    if (starterBtn) starterBtn.hidden = !hasScreens;
 
     if (hasScreens) {
       const g = analyzeGraph(draft);
@@ -724,20 +726,20 @@ window.MenuTab = (() => {
       const botUser = String(ref.bot_username || (view && view.bot_username) || "").trim().replace(/^@+/, "") || "yourvpn_bot";
       const isBal = ref.reward_mode === "balance";
       const rewardStr = isBal
-        ? (ref.balance_kind === "percent" ? ((ref.balance_percent || 15) + "%") : ((ref.balance_rub || 50) + " ₽"))
-        : ("+" + (ref.reward_days || 7) + " дней");
+        ? (ref.balance_kind === "percent" ? ((ref.balance_percent ?? 0) + "%") : ((ref.balance_rub ?? 50) + " ₽"))
+        : ("+" + (ref.reward_days ?? 7) + " дней");
       const friendStr = isBal
         ? (ref.friend_balance_rub > 0 ? ("+" + ref.friend_balance_rub + " ₽") : "")
         : (ref.friend_bonus_days > 0 ? ("+" + ref.friend_bonus_days + " дней") : "");
       const goalOn = !!ref.goal_enabled && (ref.goal_target || 0) > 0;
-      const goalTarget = Math.max(1, Number(ref.goal_target) || 3);
+      const goalTarget = Math.max(1, Number(ref.goal_target ?? 3));
       const goalCur = Math.min(goalTarget - 1, Math.max(1, Math.floor(goalTarget * 0.66)));
       const goalLeft = Math.max(0, goalTarget - goalCur);
       const goalSlots = goalTarget > 10 ? 10 : goalTarget;
       const goalFill = goalTarget > 10 ? Math.round((goalCur / goalTarget) * 10) : goalCur;
       const goalBar = goalOn ? ("▰".repeat(goalFill) + "▱".repeat(Math.max(0, goalSlots - goalFill))) : "";
       const goalReward = goalOn
-        ? (isBal ? ("+" + (ref.goal_reward_rub || 200) + " ₽") : ("+" + (ref.goal_reward_days || 30) + " дней"))
+        ? (isBal ? ("+" + (ref.goal_reward_rub ?? 200) + " ₽") : ("+" + (ref.goal_reward_days ?? 30) + " дней"))
         : "";
       const goalBlock = goalOn
         ? `🎯 Бонусная цель: ${goalBar} ${goalCur}/${goalTarget} — ещё ${goalLeft} до ${goalReward}`
@@ -1286,12 +1288,20 @@ window.MenuTab = (() => {
           el("option", { value: "percent", text: "Процент от оплаты друга (%)" }),
         );
         bKindSel.value = ref.balance_kind === "percent" ? "percent" : "fixed";
-        bKindSel.onchange = () => { ref.balance_kind = bKindSel.value; syncPreview(); onChange(); renderEditor(); };
+        bKindSel.onchange = () => {
+          ref.balance_kind = bKindSel.value;
+          if (ref.balance_kind === "percent" && !ref.balance_percent) {
+            ref.balance_percent = 15;
+          }
+          syncPreview();
+          onChange();
+          renderEditor();
+        };
 
         const rubIn = el("input", { type: "number", min: "0", max: "100000", step: "1", value: String(ref.balance_rub ?? 50) });
         rubIn.oninput = () => { ref.balance_rub = Math.max(0, Math.min(100000, Math.trunc(Number(rubIn.value) || 0))); syncPreview(); onChange(); };
 
-        const pctIn = el("input", { type: "number", min: "0", max: "100", step: "1", value: String(ref.balance_percent || 15) });
+        const pctIn = el("input", { type: "number", min: "0", max: "100", step: "1", value: String(ref.balance_percent ?? 0) });
         pctIn.oninput = () => { ref.balance_percent = Math.max(0, Math.min(100, Math.trunc(Number(pctIn.value) || 0))); syncPreview(); onChange(); };
 
         const fRubIn = el("input", { type: "number", min: "0", max: "100000", step: "1", value: String(ref.friend_balance_rub || 0) });
@@ -1336,9 +1346,17 @@ window.MenuTab = (() => {
 
       const goalCb = el("input", { type: "checkbox" });
       goalCb.checked = !!ref.goal_enabled;
-      goalCb.onchange = () => { ref.goal_enabled = goalCb.checked; syncPreview(); onChange(); renderEditor(); };
+      goalCb.onchange = () => {
+        ref.goal_enabled = goalCb.checked;
+        if (ref.goal_enabled && !ref.goal_target) {
+          ref.goal_target = 3;
+        }
+        syncPreview();
+        onChange();
+        renderEditor();
+      };
 
-      const goalTargetIn = el("input", { type: "number", min: "1", max: "100", step: "1", value: String(ref.goal_target || 3) });
+      const goalTargetIn = el("input", { type: "number", min: "1", max: "100", step: "1", value: String(ref.goal_target ?? 3) });
       goalTargetIn.oninput = () => { ref.goal_target = Math.max(1, Math.min(100, Math.trunc(Number(goalTargetIn.value) || 3))); syncPreview(); onChange(); };
 
       const goalRepCb = el("input", { type: "checkbox" });

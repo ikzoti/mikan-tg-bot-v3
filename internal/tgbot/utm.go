@@ -24,7 +24,11 @@ func (b *Bot) handleUTMStart(ctx context.Context, chat int64, rawCode string) {
 		return
 	}
 	if b.d.Backend != nil {
-		if list, _, hasSub := b.subs(ctx, chat); hasSub || len(list) > 0 {
+		acc, err := b.d.Backend.Context(ctx, chat)
+		if err != nil && !gone(err) {
+			return
+		}
+		if err == nil && len(acc.Links) > 0 {
 			return
 		}
 	}

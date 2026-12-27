@@ -74,9 +74,15 @@ func (b *Bot) handleReferralStart(ctx context.Context, w *words, chat int64, cod
 	if _, already := b.x.e.Referrals.Attribution(chat); already {
 		return ""
 	}
-	// Only brand-new users without any subscriptions may be attributed.
-	if list, _, hasSub := b.subs(ctx, chat); hasSub || len(list) > 0 {
-		return ""
+	// Only brand-new users without any subscriptions may be attributed (fail closed on backend errors).
+	if b.d.Backend != nil {
+		acc, err := b.d.Backend.Context(ctx, chat)
+		if err != nil && !gone(err) {
+			return ""
+		}
+		if err == nil && len(acc.Links) > 0 {
+			return ""
+		}
 	}
 	if b.x.e.Users != nil {
 		if byTg, at, err := b.x.e.Users.Snapshot(); err == nil && !at.IsZero() && len(byTg[chat]) > 0 {
@@ -381,9 +387,12 @@ func (b *Bot) processReferralReward(ctx context.Context, noticeID, tgID int64, p
 		return
 	}
 	rc := b.referralConfig()
-	isNew := p.Kind == "new" || p.Created
+	if p.Kind == "trial" || p.Kind == "package" || p.Kind == "device" {
+		return
+	}
+	isNew := p.Kind == "new" || (p.Kind == "" && p.Created)
 	isRenew := p.Kind == "renew" && !isNew
-	if !isNew && !(rc.OnRenew && isRenew) {
+	if !isNew && (!rc.OnRenew || !isRenew) {
 		return
 	}
 	// Reject test payments and below-minimum amounts.
@@ -456,6 +465,7 @@ func (b *Bot) processReferralReward(ctx context.Context, noticeID, tgID int64, p
 		b.x.e.Referrals.CommitReward(payKey, tgID, inviterTgID, 0, minor, now)
 		b.notifyReferralInviter(inviterTgID, w, rc, brand, 0, minor)
 		b.maybeGrantReferralGoal(ctx, granter, inviterTgID, w, rc, brand, now)
+		b.flushReferralsNow(ctx)
 
 		if isFirst && rc.FriendBalanceRub > 0 {
 			if friendAcc := b.resolveAccountHandle(ctx, tgID, granter); friendAcc != "" {
@@ -495,6 +505,7 @@ func (b *Bot) processReferralReward(ctx context.Context, noticeID, tgID int64, p
 	b.x.e.Referrals.CommitReward(payKey, tgID, inviterTgID, days, 0, now)
 	b.notifyReferralInviter(inviterTgID, w, rc, brand, days, 0)
 	b.maybeGrantReferralGoal(ctx, granter, inviterTgID, w, rc, brand, now)
+	b.flushReferralsNow(ctx)
 
 	if isFirst && rc.FriendBonusDays > 0 && u.ID > 0 {
 		if err := granter.ExtendUser(ctx, u.ID, rc.FriendBonusDays, "ref:fr:"+payKey); err != nil {
@@ -515,7 +526,7 @@ func (b *Bot) resolveAccountHandle(ctx context.Context, tgID int64, granter Refe
 		}
 	}
 	if b.x != nil && b.x.e.Users != nil {
-		if subs, err := b.x.e.Users.OfTg(ctx, tgID); err == nil {
+		if subs, err := b.x.e.Users.FreshOfTg(ctx, tgID); err == nil {
 			for _, s := range subs {
 				if s.Account != "" {
 					return s.Account
@@ -526,14 +537,25 @@ func (b *Bot) resolveAccountHandle(ctx context.Context, tgID int64, granter Refe
 	return ""
 }
 
+func (b *Bot) flushReferralsNow(ctx context.Context) {
+	if b.x == nil || b.x.e.Referrals == nil {
+		return
+	}
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := b.x.e.Referrals.Flush(fctx); err != nil {
+		b.d.Log.Warn("referral: synchronous flush after reward failed", "err", err)
+	}
+}
+
 // pickInviterSub chooses which subscription of inviterTgID to extend with referral days.
-// Priority 1: active subscription with a finite ExpiresAt (latest expiry wins).
-// Priority 2 (when reviveExpired is true): most recently expired finite non-disabled subscription.
+// Priority 1: active paid subscription with a finite ExpiresAt (latest expiry wins).
+// Priority 2 (when reviveExpired is true): most recently expired finite non-disabled paid subscription.
 func (b *Bot) pickInviterSub(ctx context.Context, inviterTgID int64, reviveExpired bool) (plus.Sub, bool) {
 	if b.x == nil || b.x.e.Users == nil {
 		return plus.Sub{}, false
 	}
-	subs, err := b.x.e.Users.OfTg(ctx, inviterTgID)
+	subs, err := b.x.e.Users.FreshOfTg(ctx, inviterTgID)
 	if err != nil || len(subs) == 0 {
 		return plus.Sub{}, false
 	}
@@ -545,7 +567,7 @@ func selectReferralTargetSub(subs []plus.Sub, reviveExpired bool) (plus.Sub, boo
 	var bestExpired *plus.Sub
 	for i := range subs {
 		s := &subs[i]
-		if s.ExpiresAt == nil || s.State == "disabled" {
+		if s.ExpiresAt == nil || s.State == "disabled" || s.IsTrial() {
 			continue
 		}
 		if s.Works() {

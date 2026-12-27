@@ -375,6 +375,16 @@ func render(text string, vars map[string]string) string {
 // Render is render for the panel's preview: the HTML the bot would send for text.
 func Render(text string, vars map[string]string) string { return render(text, vars) }
 
+// neutralizePlaceholders breaks literal "{{" sequences in untrusted variable values
+// (e.g. Telegram first_name or VPN device headers) so Mikan v3's Bot API proxy never
+// interprets user-controlled text as server-side {{mikan:...}} placeholders.
+func neutralizePlaceholders(s string) string {
+	if !strings.Contains(s, "{{") {
+		return s
+	}
+	return strings.ReplaceAll(s, "{{", "{\u200B{")
+}
+
 // fill escapes a run of text for Telegram's HTML and fills its {variables}, escaped too.
 // One pass over the text: a value that itself holds {something} is not filled again, and
 // the result does not depend on the order the variables are listed in.
@@ -390,7 +400,11 @@ func fill(text string, vars map[string]string) string {
 		if j < 0 {
 			break
 		}
-		if v, ok := vars[rest[i+1:i+j]]; ok {
+		key := rest[i+1 : i+j]
+		if v, ok := vars[key]; ok {
+			if key != "link" {
+				v = neutralizePlaceholders(v)
+			}
 			out.WriteString(rest[:i])
 			out.WriteString(html.EscapeString(v))
 			rest = rest[i+j+1:]
