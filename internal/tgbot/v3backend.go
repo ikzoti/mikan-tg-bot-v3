@@ -1540,7 +1540,8 @@ func (s *v3Shop) fetchOffers(ctx context.Context, tgID int64, kind string, userI
 	}
 	path := "/api/v1/accounts/" + url.PathEscape(acc) + "/offers"
 	q := url.Values{}
-	if kind != "" {
+	switch kind {
+	case "package", "device", "trial", "free":
 		q.Set("kind", kind)
 	}
 	if userID > 0 {

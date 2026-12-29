@@ -53,7 +53,7 @@ var (
 )
 
 func (k *KV) do(ctx context.Context, method, key string, q url.Values, body []byte, hdr map[string]string) (*http.Response, []byte, error) {
-	u := k.base + "/kv/" + key
+	u := k.base + "/kv/" + url.PathEscape(key)
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}

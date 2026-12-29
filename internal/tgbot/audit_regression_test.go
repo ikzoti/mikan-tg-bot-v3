@@ -159,3 +159,45 @@ func TestAuditTgbotFixes_PaidTrialExcludedFromReferralAndNoExpiryTrafficMarkSurv
 		t.Fatalf("C35: Chats.Forget wiped no-expiry traffic_pct mark, got %d", got)
 	}
 }
+
+func TestV3Shop_OffersForOmitsNewAndRenewKindParam(t *testing.T) {
+	var gotKinds []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/addon/session":
+			_, _ = w.Write([]byte(`{"token":"mat_t","expires_in":900,"addon_api":"3.0","ui_bundle":{"have":true}}`))
+		case "/api/v1/shop":
+			_, _ = w.Write([]byte(`{"enabled":true,"allow_new":true,"stars":true}`))
+		case "/api/v1/tariffs":
+			_, _ = w.Write([]byte(`{"items":[{"id":2,"name":"Shine","duration_days":30}]}`))
+		case "/api/v1/accounts/acc_1/offers":
+			gotKinds = append(gotKinds, r.URL.Query().Get("kind"))
+			_, _ = w.Write([]byte(`{"items":[{"id":"off_new","kind":"new","tariff_id":2,"term_days":30,"prices":[{"method":"stars","amount":{"minor":50,"currency":"XTR"}}]}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cl := v3.NewClient(v3.Config{APIURL: srv.URL, BootstrapRaw: "mab_t"})
+	if _, err := cl.Handshake(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	be := NewV3Backend(cl, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	be.RememberInteraction(100, "acc_1", "itx_1", time.Minute)
+
+	ctx := WithTgID(context.Background(), 100)
+	offers, _, err := (*v3Shop)(be).OffersFor(ctx, "new", 0)
+	if err != nil {
+		t.Fatalf("OffersFor(new) error: %v", err)
+	}
+	if len(offers) != 1 || offers[0].Tariff.ID != 2 {
+		t.Fatalf("expected 1 new offer for tariff 2, got %+v", offers)
+	}
+	_, _, _ = (*v3Shop)(be).OffersFor(ctx, "renew", 5)
+	_, _, _ = (*v3Shop)(be).OffersFor(ctx, "device", 5)
+	want := []string{"", "", "device"}
+	if len(gotKinds) != len(want) || gotKinds[0] != want[0] || gotKinds[1] != want[1] || gotKinds[2] != want[2] {
+		t.Fatalf("unexpected query kind params: got %v, want %v", gotKinds, want)
+	}
+}

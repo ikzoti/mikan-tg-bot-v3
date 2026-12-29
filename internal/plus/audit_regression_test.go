@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -146,5 +148,23 @@ func TestAuditPlusFixes_ChatsSeenPreSeededAndAutoBeforeEndOnlyNoActive(t *testin
 		if _, present := m[k]; !present {
 			t.Fatalf("C16: zero field %q omitted from JSON: %s", k, string(b))
 		}
+	}
+}
+
+func TestKV_PathEscapesSlashKeys(t *testing.T) {
+	var gotRaw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRaw = r.URL.EscapedPath()
+		w.Header().Set("ETag", `"1"`)
+		_, _ = w.Write([]byte(`{"version":1}`))
+	}))
+	defer srv.Close()
+
+	kv := NewKV(srv.URL+"/api/v1/addon", "tok", srv.Client())
+	if _, err := kv.Put(context.Background(), "chats/33", []byte(`{}`), -1, 0); err != nil {
+		t.Fatalf("Put chats/33 failed: %v", err)
+	}
+	if gotRaw != "/api/v1/addon/kv/chats%2F33" {
+		t.Fatalf("expected escaped slash path /api/v1/addon/kv/chats%%2F33, got %q", gotRaw)
 	}
 }
