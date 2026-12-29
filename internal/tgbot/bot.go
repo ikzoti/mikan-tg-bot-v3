@@ -667,6 +667,19 @@ func miniAppURL(ctx context.Context, be Backend, cfg Config) string {
 	return be.MiniAppURL(ctx)
 }
 
+// miniAppAnchorURL appends a #anchor to a Mini App URL. When u is a Mikan v3
+// placeholder like "{{mikan:mini_app}}", Mikan's Bot API proxy requires the
+// anchor inside the braces ("{{mikan:mini_app#promocodes}}") as the whole field.
+func miniAppAnchorURL(u, anchor string) string {
+	if u == "" || anchor == "" {
+		return u
+	}
+	if strings.HasPrefix(u, "{{mikan:") && strings.HasSuffix(u, "}}") {
+		return strings.TrimSuffix(u, "}}") + "#" + anchor + "}}"
+	}
+	return u + "#" + anchor
+}
+
 func labelOf(cfg Config, action, def string) string {
 	for _, btn := range cfg.Buttons {
 		if btn.Action == action {

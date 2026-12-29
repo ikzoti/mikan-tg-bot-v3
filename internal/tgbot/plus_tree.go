@@ -437,7 +437,7 @@ func (b *Bot) actionButton(ctx context.Context, cfg Config, w *words, chat int64
 			if !fresh && !b.promoAccepted(ctx, chat) {
 				return btn, false
 			}
-			u += "#promocodes"
+			u = miniAppAnchorURL(u, "promocodes")
 		}
 		btn.WebApp = &tgate.WebApp{URL: u}
 		return btn, true

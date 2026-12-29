@@ -399,7 +399,7 @@ func (lc *lookCtx) keys(btn map[string]any) (string, string) {
 		return "", ""
 	}
 	if wa, ok := btn["web_app"].(map[string]any); ok {
-		if u, _ := wa["url"].(string); strings.HasSuffix(u, "#promocodes") {
+		if u, _ := wa["url"].(string); strings.HasSuffix(u, "#promocodes") || strings.HasSuffix(u, "#promocodes}}") {
 			return "promo", ""
 		}
 		return "app", ""

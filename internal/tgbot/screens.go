@@ -356,7 +356,7 @@ func (b *Bot) menu(ctx context.Context, cfg Config, w *words, chat int64, subs i
 		rows = append(rows, []tgate.Button{btn})
 	}
 	if u := b.miniAppURL(ctx, cfg); u != "" && cfg.PromoButton && b.promoAccepted(ctx, chat) {
-		rows = append(rows, []tgate.Button{{Text: w.promo, WebApp: &tgate.WebApp{URL: u + "#promocodes"}}})
+		rows = append(rows, []tgate.Button{{Text: w.promo, WebApp: &tgate.WebApp{URL: miniAppAnchorURL(u, "promocodes")}}})
 	}
 	if subs > 1 && !b.subsInSub() {
 		rows = append(rows, []tgate.Button{{Text: fmt.Sprintf("%s (%d)", w.subscriptions, subs), CallbackData: "w"}})

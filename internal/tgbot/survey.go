@@ -237,7 +237,7 @@ func (b *Bot) surveyActionButton(ctx context.Context, cfg Config, w *words, acti
 		if w == &en {
 			lbl = "🎁 Promo code"
 		}
-		return tgate.Button{Text: lbl, WebApp: &tgate.WebApp{URL: u + "#promocodes"}}, true
+		return tgate.Button{Text: lbl, WebApp: &tgate.WebApp{URL: miniAppAnchorURL(u, "promocodes")}}, true
 	case "menu":
 		lbl := "🏠 Главное меню"
 		if w == &en {

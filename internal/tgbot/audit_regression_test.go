@@ -201,3 +201,12 @@ func TestV3Shop_OffersForOmitsNewAndRenewKindParam(t *testing.T) {
 		t.Fatalf("unexpected query kind params: got %v, want %v", gotKinds, want)
 	}
 }
+
+func TestMiniAppAnchorURL(t *testing.T) {
+	if got := miniAppAnchorURL("{{mikan:mini_app}}", "promocodes"); got != "{{mikan:mini_app#promocodes}}" {
+		t.Fatalf("got %q, want {{mikan:mini_app#promocodes}}", got)
+	}
+	if got := miniAppAnchorURL("https://sub.example/app", "promocodes"); got != "https://sub.example/app#promocodes" {
+		t.Fatalf("got %q, want https://sub.example/app#promocodes", got)
+	}
+}
