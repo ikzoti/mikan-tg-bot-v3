@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mikanbot/internal/plus/plustest"
+	"mikanbot/internal/v3"
 )
 
 func TestAuditPlusFixes_ReferralZeroPreservationCyclesAndCorruptKV(t *testing.T) {
@@ -166,5 +167,47 @@ func TestKV_PathEscapesSlashKeys(t *testing.T) {
 	}
 	if gotRaw != "/api/v1/addon/kv/chats%2F33" {
 		t.Fatalf("expected escaped slash path /api/v1/addon/kv/chats%%2F33, got %q", gotRaw)
+	}
+}
+
+func TestUsers_ResolvesMikanV3AccountHandleViaChats(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/addon/session":
+			_, _ = w.Write([]byte(`{"token":"mat_acc","expires_in":900,"addon_api":"3.0","ui_bundle":{"have":true}}`))
+		case "/api/v1/tariffs":
+			_, _ = w.Write([]byte(`{"items":[{"id":1,"name":"Пробный"}]}`))
+		case "/api/v1/users":
+			// Real Mikan v3 omits tg_id on list and returns opaque "account" handle instead.
+			_, _ = w.Write([]byte(`{"items":[{"id":42,"name":"Sub","state":"expired","tariff_id":1,"source":"trial","account":"acc_abc123"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cl := v3.NewClient(v3.Config{APIURL: srv.URL, BootstrapRaw: "mab_acc"})
+	if _, err := cl.Handshake(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	chats := NewChats(nil, log, time.Now)
+	chats.BindAccount(9065667379, "acc_abc123")
+
+	users := NewUsers(cl, log)
+	users.SetAccountResolver(chats.TgOfAccount, chats.AccountOfTg)
+	if err := users.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	byTg, _, err := users.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if subs := byTg[9065667379]; len(subs) != 1 || subs[0].ID != 42 || subs[0].TgID == nil || *subs[0].TgID != 9065667379 {
+		t.Fatalf("Snapshot did not resolve acc_abc123 -> tg 9065667379: %+v", byTg)
+	}
+	fresh, err := users.FreshOfTg(context.Background(), 9065667379)
+	if err != nil || len(fresh) != 1 || fresh[0].ID != 42 {
+		t.Fatalf("FreshOfTg did not resolve acc_abc123: subs=%+v err=%v", fresh, err)
 	}
 }

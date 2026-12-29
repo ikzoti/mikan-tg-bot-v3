@@ -28,6 +28,7 @@ func (a *addon) wirePlus(ctx context.Context, stop context.CancelFunc) {
 		UTM:        plus.NewUTM(kv, a.log, time.Now),
 		Surveys:    plus.NewSurveys(kv, a.log, time.Now),
 	}
+	ex.Users.SetAccountResolver(ex.Chats.TgOfAccount, ex.Chats.AccountOfTg)
 	a.bot.PlusExtras(ex)
 
 	eventDiag := addonpage.NewEventDiag()

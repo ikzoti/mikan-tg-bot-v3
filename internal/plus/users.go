@@ -86,11 +86,13 @@ type Users struct {
 	log    *slog.Logger
 
 	mu      sync.Mutex
-	byTg    map[int64][]Sub
+	all     []Sub
 	at      time.Time
 	err     error
 	reading chan struct{}
 	wake    chan struct{}
+	tgOfAcc func(string) int64
+	accOfTg func(int64) string
 }
 
 // NewUsers creates a v3 Users client backed by GET /api/v1/users and GET /api/v1/tariffs.
@@ -99,6 +101,15 @@ func NewUsers(client *v3.Client, log *slog.Logger) *Users {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Users{client: client, log: log, wake: make(chan struct{}, 1)}
+}
+
+// SetAccountResolver wires Mikan v3 opaque account handle ("acc_...") <-> tgID lookup
+// because GET /api/v1/users exposes "account" rather than raw Telegram IDs to addons.
+func (u *Users) SetAccountResolver(tgOfAcc func(string) int64, accOfTg func(int64) string) {
+	u.mu.Lock()
+	u.tgOfAcc = tgOfAcc
+	u.accOfTg = accOfTg
+	u.mu.Unlock()
 }
 
 // Wake triggers an immediate background refresh (e.g. after grant.changed).
@@ -333,6 +344,26 @@ func (u *Users) FreshOfTg(ctx context.Context, tg int64) ([]Sub, error) {
 	if u.client == nil {
 		return nil, ErrNoUsersAll
 	}
+	u.mu.Lock()
+	accOfTg := u.accOfTg
+	tgOfAcc := u.tgOfAcc
+	u.mu.Unlock()
+	acc := ""
+	if accOfTg != nil {
+		acc = accOfTg(tg)
+	}
+	if acc != "" {
+		// Real Mikan v3 exposes opaque "account" ("acc_...") on GET /api/v1/users rather than tg_id,
+		// so ?q=<tg> does not match Telegram IDs. Refresh the list and filter by account handle.
+		if err := u.Refresh(ctx); err != nil {
+			return nil, err
+		}
+		byTg, _, err := u.Snapshot()
+		if err != nil {
+			return nil, err
+		}
+		return slices.Clone(byTg[tg]), nil
+	}
 	tmap, _, _ := u.tariffMap(ctx)
 	var raw json.RawMessage
 	q := url.Values{"q": {strconv.FormatInt(tg, 10)}, "limit": {"100"}}
@@ -359,6 +390,12 @@ func (u *Users) FreshOfTg(ctx context.Context, tg int64) ([]Sub, error) {
 	var out []Sub
 	for _, ru := range list {
 		s := ru.toSub(tmap)
+		if s.TgID == nil && s.Account != "" && tgOfAcc != nil {
+			if resolved := tgOfAcc(s.Account); resolved > 0 {
+				t := resolved
+				s.TgID = &t
+			}
+		}
 		if s.TgID != nil && *s.TgID == tg {
 			out = append(out, s)
 		}
@@ -423,19 +460,33 @@ func (u *Users) Refresh(ctx context.Context) error {
 	u.err = err
 	if err != nil {
 		if errors.Is(err, ErrNoUsersAll) {
-			u.byTg = nil
+			u.all = nil
 			u.at = time.Time{}
 		}
 		return err
 	}
+	u.all, u.at = all, time.Now()
+	return nil
+}
+
+func indexSubsByTg(all []Sub, tgOfAcc func(string) int64) map[int64][]Sub {
 	byTg := map[int64][]Sub{}
 	for _, s := range all {
+		var tg int64
 		if s.TgID != nil && *s.TgID > 0 {
-			byTg[*s.TgID] = append(byTg[*s.TgID], s)
+			tg = *s.TgID
+		} else if s.Account != "" && tgOfAcc != nil {
+			tg = tgOfAcc(s.Account)
+			if tg > 0 {
+				t := tg
+				s.TgID = &t
+			}
+		}
+		if tg > 0 {
+			byTg[tg] = append(byTg[tg], s)
 		}
 	}
-	u.byTg, u.at = byTg, time.Now()
-	return nil
+	return byTg
 }
 
 // Snapshot returns the last known subscribers map. A transient refresh error does not
@@ -443,14 +494,15 @@ func (u *Users) Refresh(ctx context.Context) error {
 // staleness past maxUsersSnapshotAge surfaces u.err.
 func (u *Users) Snapshot() (byTg map[int64][]Sub, at time.Time, err error) {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if !u.at.IsZero() {
-		if u.err != nil && time.Since(u.at) > maxUsersSnapshotAge {
-			return nil, time.Time{}, u.err
-		}
-		return u.byTg, u.at, nil
+	at, uerr, all, tgOfAcc := u.at, u.err, u.all, u.tgOfAcc
+	u.mu.Unlock()
+	if at.IsZero() {
+		return nil, time.Time{}, uerr
 	}
-	return u.byTg, u.at, u.err
+	if uerr != nil && time.Since(at) > maxUsersSnapshotAge {
+		return nil, time.Time{}, uerr
+	}
+	return indexSubsByTg(all, tgOfAcc), at, nil
 }
 
 func (u *Users) Run(ctx context.Context, every time.Duration, seed func(map[int64][]Sub)) {

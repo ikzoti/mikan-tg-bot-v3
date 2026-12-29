@@ -489,13 +489,19 @@ func (b *Bot) seen(up tgate.Update) {
 	if b.x == nil || b.x.e.Chats == nil {
 		return
 	}
+	var tg int64
 	switch {
 	case up.Message != nil && up.Message.From != nil:
+		tg = up.Message.From.ID
 		text := strings.TrimSpace(up.Message.Text)
 		start := text == "/start" || strings.HasPrefix(text, "/start ")
-		b.x.e.Chats.Seen(up.Message.From.ID, up.Message.From.FirstName, start)
+		b.x.e.Chats.Seen(tg, up.Message.From.FirstName, start)
 	case up.CallbackQuery != nil:
-		b.x.e.Chats.Seen(up.CallbackQuery.From.ID, up.CallbackQuery.From.FirstName, false)
+		tg = up.CallbackQuery.From.ID
+		b.x.e.Chats.Seen(tg, up.CallbackQuery.From.FirstName, false)
+	}
+	if tg > 0 && up.Mikan != nil && up.Mikan.Account != "" {
+		b.x.e.Chats.BindAccount(tg, up.Mikan.Account)
 	}
 }
 

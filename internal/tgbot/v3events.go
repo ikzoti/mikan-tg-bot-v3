@@ -31,8 +31,13 @@ func (b *Bot) HandleNotice(ctx context.Context, id int64, n v3.BotNotice) error 
 				rec.RememberInteraction(n.TgID, n.Account, n.Interaction, 10*time.Minute)
 			}
 		}
-		if n.Account != "" && b.x != nil && b.x.e.Referrals != nil {
-			b.x.e.Referrals.RecordAccount(n.TgID, n.Account)
+		if n.Account != "" && b.x != nil {
+			if b.x.e.Referrals != nil {
+				b.x.e.Referrals.RecordAccount(n.TgID, n.Account)
+			}
+			if b.x.e.Chats != nil {
+				b.x.e.Chats.BindAccount(n.TgID, n.Account)
+			}
 		}
 	}
 	// Handle panel-confirmed unlink responses without duplicating the panel's confirmation text

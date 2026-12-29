@@ -27,6 +27,7 @@ type Chat struct {
 	Start   bool             `json:"st,omitempty"`
 	Blocked int64            `json:"b,omitempty"`
 	Name    string           `json:"n,omitempty"`
+	Account string           `json:"a,omitempty"`
 	Sent    map[string]int64 `json:"s,omitempty"`
 	Due     []Due            `json:"d,omitempty"`
 }
@@ -55,16 +56,17 @@ type Chats struct {
 	log *slog.Logger
 	now func() time.Time
 
-	flushMu sync.Mutex // serializes Flush() to prevent self-inflicted KV conflicts
-	mu      sync.Mutex
-	shards  [chatShards]chatShard
-	dirty   map[int]bool
-	loaded  bool
-	full    map[int]bool
+	flushMu   sync.Mutex // serializes Flush() to prevent self-inflicted KV conflicts
+	mu        sync.Mutex
+	shards    [chatShards]chatShard
+	byAccount map[string]int64
+	dirty     map[int]bool
+	loaded    bool
+	full      map[int]bool
 }
 
 func NewChats(kv *KV, log *slog.Logger, now func() time.Time) *Chats {
-	c := &Chats{kv: kv, log: log, now: now, dirty: map[int]bool{}, full: map[int]bool{}}
+	c := &Chats{kv: kv, log: log, now: now, byAccount: map[string]int64{}, dirty: map[int]bool{}, full: map[int]bool{}}
 	for i := range c.shards {
 		c.shards[i].chats = map[int64]*Chat{}
 	}
@@ -125,6 +127,52 @@ func (c *Chats) Seen(tg int64, name string, start bool) bool {
 		c.touch(tg)
 	}
 	return isNew
+}
+
+// BindAccount persists the Mikan v3 opaque account handle ("acc_...") for tg
+// so Users.Snapshot and FreshOfTg can map /api/v1/users items back to Telegram chats.
+func (c *Chats) BindAccount(tg int64, account string) {
+	account = strings.TrimSpace(account)
+	if tg <= 0 || account == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := c.chat(tg, true)
+	if ch.Account == account {
+		c.byAccount[account] = tg
+		return
+	}
+	if ch.Account != "" && c.byAccount[ch.Account] == tg {
+		delete(c.byAccount, ch.Account)
+	}
+	ch.Account = account
+	c.byAccount[account] = tg
+	c.touch(tg)
+}
+
+// TgOfAccount resolves a Mikan v3 account handle ("acc_...") to its Telegram user ID.
+func (c *Chats) TgOfAccount(account string) int64 {
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.byAccount[account]
+}
+
+// AccountOfTg returns the stored Mikan v3 account handle ("acc_...") for tg, if known.
+func (c *Chats) AccountOfTg(tg int64) string {
+	if tg <= 0 {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ch := c.chat(tg, false); ch != nil {
+		return ch.Account
+	}
+	return ""
 }
 
 func (c *Chats) Blocked(tg int64) {
@@ -380,6 +428,11 @@ func (c *Chats) Load(ctx context.Context) error {
 			s.chats[tg] = merge(s.chats[tg], ch)
 			c.dirty[g.i] = true
 		}
+		for tg, ch := range s.chats {
+			if ch != nil && ch.Account != "" {
+				c.byAccount[ch.Account] = tg
+			}
+		}
 	}
 	c.loaded = true
 	return nil
@@ -430,6 +483,9 @@ func merge(stored, local *Chat) *Chat {
 	}
 	if local.Name != "" {
 		out.Name = local.Name
+	}
+	if local.Account != "" {
+		out.Account = local.Account
 	}
 	for k, v := range local.Sent {
 		if out.Sent == nil {
@@ -576,6 +632,11 @@ func (c *Chats) reread(ctx context.Context, i int) {
 		stored[tg] = merge(stored[tg], ch)
 	}
 	s.chats, s.ver = stored, ver
+	for tg, ch := range s.chats {
+		if ch != nil && ch.Account != "" {
+			c.byAccount[ch.Account] = tg
+		}
+	}
 }
 
 func cut(s string, n int) string {
