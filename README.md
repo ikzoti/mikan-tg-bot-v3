@@ -67,7 +67,7 @@
 
 ### Переход с v2 (`ikzoti/mikan-tg-bot`) на v3
 1. В веб-админке старого v2-бота откройте **Подключение → Бэкап (JSON)** и выгрузите настройки (кнопка **«Выгрузить настройки»** или **«Отправить .json в Telegram»**).
-2. Остановите старый v2-бот (данные лучше не удалять до проверки v3) и обновите панель Mikan до `v0.5.4+`.
+2. Остановите старый v2-бот (данные лучше не удалять до проверки v3), обновите панель Mikan до `v0.5.4+` и включите Addon API v3 командой `sudo mikan addon v3 on` на сервере панели (после обновления с `0.5.3.x` он выключен по умолчанию).
 3. Установите `ikzoti/mikan-tg-bot-v3`, выдайте права, заполните `link_hosts` и передайте роль `bot:holder`.
 4. В админке v3-бота импортируйте сохранённый JSON — все разделы меню, системные экраны, библиотека эмодзи, тексты, автоцепочки и реакции перенесутся целиком.
 
@@ -109,10 +109,14 @@ go run ./tools/sign -bundle
    Сохраните приватный ключ в **GitHub Actions Secret `MIKAN_ADDON_KEY`**.
 2. Создайте и отправьте тег:
    ```bash
-   git tag v3.3.0
-   git push origin v3.3.0
+   git tag v3.3.1
+   git push origin v3.3.1
    ```
 3. Workflow [.github/workflows/release.yml](.github/workflows/release.yml) соберёт multi-arch образ (`linux/amd64`, `linux/arm64`) в GHCR, автоматически пропишет `version`, `source.commit`, `runtime.digest`, `publisher.key` и `contributes.ui.bundle` в `mikan.addon.json`, подпишет манифест контекстом `mikan addon manifest v3\n` в `mikan.addon.json.sig`, проверит подпись и создаст GitHub Release.
+
+#### Ключ издателя (`ikzoti`)
+- **Public key:** `ed25519:MCowBQYDK2VwAyEAvoap01jeBmn7Ig91uEi1UnCjLd2te4V0V+K99KnZWDo=`
+- **Fingerprint:** `SHA256:X5mgPnIOWyzgjzTA5bMkj80DYV3BRDk6JHNzCb/7kRU`
 
 ---
 
