@@ -2,6 +2,13 @@
 
 Все заметные изменения в `mikan-tg-bot-v3` (и предыдущих версиях `mikan-tg-bot`).
 
+## [v3.3.1] — 2026-12-29
+Исправления совместимости с реальной панелью **Mikan `v0.5.4.0-rc.2`**, выявленные при полном живом E2E-прогоне в Telegram:
+- **Магазин (`OffersFor`, `v3backend.go`)**: больше не передаётся недопустимый query-параметр `?kind=new` / `?kind=renew` в `GET /api/v1/accounts/{account}/offers` (Mikan v3 принимает в `kind` только `package`, `device`, `trial`, `free`, а новые/продления возвращает при пустом `kind`; ранее панель отвечала `422 validation failed` и скрывала кнопки «Купить» и «Продлить»).
+- **KV со слэшем (`internal/plus/kv.go`)**: путь в `KV.do` теперь экранируется через `url.PathEscape(key)` (`chats%2F33`), устраняя `404 kv: not found` на шардах `chats/00..ff` в роутере Huma.
+- **Кнопка «Промокоды» (`bot.go`, `screens.go`, `plus_tree.go`, `survey.go`, `plus_look.go`)**: якорь `#promocodes` для плейсхолдера Mini App теперь формируется внутри фигурных скобок — `{{mikan:mini_app#promocodes}}` вместо `{{mikan:mini_app}}#promocodes` (ранее прокси Mikan v3 отклонял главное меню с `403 placeholder_denied`).
+- **Связка `account` (`acc_...`) ↔ `tg_id` (`internal/plus/chats.go`, `internal/plus/users.go`)**: `GET /api/v1/users` в Mikan v3 возвращает аддонам непрозрачную ручку `account` вместо сырого `tg_id`; теперь `Chats` сохраняет связку `acc_... ↔ tg_id` в KV (из входящих обновлений и `bot:notices`), а `Users.Snapshot()` и `Users.FreshOfTg()` резолвят подписки по `account`, обеспечивая работу автоцепочек (`traffic_pct`, `win-back`, `before_end`, `after_end`), сегментированных рассылок и 4-кнопочного опроса после триала.
+
 ## [v3.3.0] — 2026-12-27
 - **Дожим горячего триала (триггер `traffic_pct`, 1–100% трафика)**:
   - Расширена модель `plus.Sub` полями `traffic_limit`, `traffic_extra` и `source` (`trial` / `bot` / `web` / `free` и др.) из `GET /api/v1/users`.
